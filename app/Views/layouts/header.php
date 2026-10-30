@@ -43,7 +43,7 @@ $pageDescription = $pageDescription ?? 'BiteMap — Culinary Adventure. Explore 
     <nav class="nav-primary flex items-center justify-between h-full max-w-[1280px] mx-auto px-4 md:px-6 xl:px-8 gap-3 md:gap-6" aria-label="Primary navigation">
       <a href="<?= e($basePath) ?>index.php" class="nav-logo shrink-0 inline-flex items-baseline gap-2 no-underline" aria-label="BiteMap Culinary Adventure home">
         <span class="logo-text text-lg sm:text-xl font-bold tracking-[0.08em] text-dark">BITEMAP</span>
-        <span class="text-[11px] font-medium text-dark/55 tracking-wide">Culinary Adventure</span>
+        <span class="text-[11px] font-medium text-dark/55 tracking-wide hidden min-[400px]:inline">Culinary Adventure</span>
       </a>
 
       <div class="flex items-center gap-3 md:gap-6">

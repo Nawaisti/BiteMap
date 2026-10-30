@@ -509,6 +509,9 @@
   .max-w-\[28ch\] {
     max-width: 28ch;
   }
+  .max-w-\[52ch\] {
+    max-width: 52ch;
+  }
   .max-w-\[65ch\] {
     max-width: 65ch;
   }
@@ -941,6 +944,9 @@
   .p-2 {
     padding: calc(var(--spacing) * 2);
   }
+  .p-3 {
+    padding: calc(var(--spacing) * 3);
+  }
   .p-3\.5 {
     padding: calc(var(--spacing) * 3.5);
   }
@@ -1034,9 +1040,6 @@
   .pt-1 {
     padding-top: var(--spacing);
   }
-  .pt-2 {
-    padding-top: calc(var(--spacing) * 2);
-  }
   .pt-3 {
     padding-top: calc(var(--spacing) * 3);
   }
@@ -1061,8 +1064,17 @@
   .pb-2 {
     padding-bottom: calc(var(--spacing) * 2);
   }
+  .pb-2\.5 {
+    padding-bottom: calc(var(--spacing) * 2.5);
+  }
+  .pb-3 {
+    padding-bottom: calc(var(--spacing) * 3);
+  }
   .pb-4 {
     padding-bottom: calc(var(--spacing) * 4);
+  }
+  .pb-5 {
+    padding-bottom: calc(var(--spacing) * 5);
   }
   .pb-6 {
     padding-bottom: calc(var(--spacing) * 6);
@@ -1131,9 +1143,9 @@
   .text-\[11px\] {
     font-size: 11px;
   }
-  .leading-\[1\.15\] {
-    --tw-leading: 1.15;
-    line-height: 1.15;
+  .leading-\[1\.14\] {
+    --tw-leading: 1.14;
+    line-height: 1.14;
   }
   .leading-relaxed {
     --tw-leading: var(--leading-relaxed);
@@ -1174,6 +1186,10 @@
   .tracking-\[0\.14em\] {
     --tw-tracking: 0.14em;
     letter-spacing: 0.14em;
+  }
+  .tracking-\[0\.16em\] {
+    --tw-tracking: 0.16em;
+    letter-spacing: 0.16em;
   }
   .tracking-tight {
     --tw-tracking: var(--tracking-tight);
@@ -1464,6 +1480,16 @@
   .focus-within\:border-terracotta:focus-within {
     border-color: var(--color-terracotta);
   }
+  .focus-within\:ring-2:focus-within {
+    --tw-ring-shadow: var(--tw-ring-inset,) 0 0 0 calc(2px + var(--tw-ring-offset-width)) var(--tw-ring-color, currentcolor);
+    box-shadow: var(--tw-inset-shadow), var(--tw-inset-ring-shadow), var(--tw-ring-offset-shadow), var(--tw-ring-shadow), var(--tw-shadow);
+  }
+  .focus-within\:ring-terracotta\/15:focus-within {
+    --tw-ring-color: color-mix(in srgb, #C85C3A 15%, transparent);
+    @supports (color: color-mix(in lab, red, red)) {
+      --tw-ring-color: color-mix(in oklab, var(--color-terracotta) 15%, transparent);
+    }
+  }
   @media (hover: hover) {
     .hover\:scale-105:hover {
       --tw-scale-x: 105%;
@@ -1653,6 +1679,11 @@
       box-shadow: var(--tw-inset-shadow), var(--tw-inset-ring-shadow), var(--tw-ring-offset-shadow), var(--tw-ring-shadow), var(--tw-shadow);
     }
   }
+  @media (width >= 400px) {
+    .min-\[400px\]\:inline {
+      display: inline;
+    }
+  }
   @media (width >= 40rem) {
     .sm\:left-auto {
       left: auto;
@@ -1699,8 +1730,14 @@
     .sm\:justify-between {
       justify-content: space-between;
     }
+    .sm\:justify-end {
+      justify-content: flex-end;
+    }
     .sm\:justify-start {
       justify-content: flex-start;
+    }
+    .sm\:gap-2 {
+      gap: calc(var(--spacing) * 2);
     }
     .sm\:gap-5 {
       gap: calc(var(--spacing) * 5);
@@ -1710,6 +1747,9 @@
     }
     .sm\:rounded-full {
       border-radius: calc(infinity * 1px);
+    }
+    .sm\:p-3\.5 {
+      padding: calc(var(--spacing) * 3.5);
     }
     .sm\:p-6 {
       padding: calc(var(--spacing) * 6);
@@ -1744,6 +1784,9 @@
     .sm\:text-xl {
       font-size: var(--text-xl);
       line-height: var(--tw-leading, var(--text-xl--line-height));
+    }
+    .sm\:text-\[11px\] {
+      font-size: 11px;
     }
   }
   @media (width >= 48rem) {
@@ -1820,8 +1863,8 @@
     .md\:py-24 {
       padding-block: calc(var(--spacing) * 24);
     }
-    .md\:pt-4 {
-      padding-top: calc(var(--spacing) * 4);
+    .md\:pt-6 {
+      padding-top: calc(var(--spacing) * 6);
     }
     .md\:pt-8 {
       padding-top: calc(var(--spacing) * 8);
@@ -1831,6 +1874,9 @@
     }
     .md\:pb-6 {
       padding-bottom: calc(var(--spacing) * 6);
+    }
+    .md\:pb-7 {
+      padding-bottom: calc(var(--spacing) * 7);
     }
     .md\:pb-10 {
       padding-bottom: calc(var(--spacing) * 10);
@@ -1900,6 +1946,9 @@
     }
     .lg\:items-center {
       align-items: center;
+    }
+    .lg\:gap-6 {
+      gap: calc(var(--spacing) * 6);
     }
     .lg\:gap-8 {
       gap: calc(var(--spacing) * 8);

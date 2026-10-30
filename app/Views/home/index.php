@@ -28,25 +28,41 @@ $questLinkPrefix = 'pages/';
   <main id="main-content">
 
     <!-- 1: MAP-FIRST DISCOVERY HERO (CULINARY ATLAS) -->
-    <section class="hero relative pt-5 pb-4 md:pt-8 md:pb-6" aria-labelledby="hero-heading">
+    <section class="hero relative pt-5 pb-5 md:pt-8 md:pb-7" aria-labelledby="hero-heading">
       <div class="container hero-inner max-w-[1280px] mx-auto px-4 md:px-6">
+
+        <!-- Editorial Archive Masthead -->
+        <div class="flex items-center justify-between border-b border-dark/10 pb-2 mb-4 text-[10px] sm:text-[11px] font-semibold tracking-[0.14em] uppercase text-dark/60">
+          <div class="flex items-center gap-2">
+            <span class="w-2 h-2 rounded-full bg-terracotta shrink-0" aria-hidden="true"></span>
+            <span>MALANG CULINARY ARCHIVE &middot; VOL. 01</span>
+          </div>
+          <div class="hidden sm:flex items-center gap-4 text-dark/45 font-medium tracking-wider text-[10px]">
+            <span>EXPEDITION ATLAS</span>
+            <span aria-hidden="true">&bull;</span>
+            <span>EAST JAVA</span>
+            <span aria-hidden="true">&bull;</span>
+            <span>KLOJEN QUADRANT</span>
+          </div>
+        </div>
+
         <div class="grid grid-cols-1 lg:grid-cols-12 gap-5 lg:gap-8 items-start">
 
           <!-- Left Column (5 cols): Headline, Search, Filters, Compact Quest Progress -->
           <div class="hero-content lg:col-span-5 flex flex-col items-start text-left">
 
-            <span class="inline-block text-[11px] font-bold text-terracotta tracking-[0.14em] uppercase mb-1.5">Malang Culinary Atlas</span>
+            <span class="inline-block text-[11px] font-bold text-terracotta tracking-[0.16em] uppercase mb-1.5">Curated Tasting Journal</span>
 
-            <h1 id="hero-heading" class="text-3xl sm:text-4xl lg:text-[42px] font-bold tracking-tight text-dark leading-[1.15] mb-2.5">
+            <h1 id="hero-heading" class="text-2xl sm:text-4xl lg:text-[42px] font-bold tracking-tight text-dark leading-[1.14] mb-2.5">
               Explore Malang, One Bite at a Time.
             </h1>
 
-            <p class="hero-subtitle text-dark/70 text-sm leading-relaxed mb-4">
+            <p class="hero-subtitle text-dark/70 text-sm leading-relaxed mb-4 max-w-[52ch]">
               Discover Malang's Culinary Spots across an interactive map atlas. Follow curated tasting trails, explore legendary eateries, and collect passport stamps along your journey.
             </p>
 
             <!-- Search Form -->
-            <form action="pages/explore.php" method="GET" class="hero-search-wrapper w-full bg-white rounded-xl sm:rounded-full border border-dark/15 p-1.5 flex flex-col sm:flex-row items-stretch sm:items-center gap-1.5 mb-3 focus-within:border-terracotta" role="search" aria-label="Restaurant discovery search">
+            <form action="pages/explore.php" method="GET" class="hero-search-wrapper w-full bg-white rounded-xl sm:rounded-full border border-dark/15 shadow-2xs p-1.5 flex flex-col sm:flex-row items-stretch sm:items-center gap-1.5 mb-3 focus-within:border-terracotta focus-within:ring-2 focus-within:ring-terracotta/15 transition-all" role="search" aria-label="Restaurant discovery search">
               <div class="flex-1 min-w-0 flex items-center gap-2 px-3 py-1.5">
                 <label for="hero-search" class="visually-hidden">Search Malang restaurants or dishes</label>
                 <input
@@ -64,18 +80,21 @@ $questLinkPrefix = 'pages/';
             </form>
 
             <!-- Essential Map Category Filters -->
-            <div class="hero-quick-tags flex flex-wrap items-center gap-1.5 mb-4 text-xs">
-              <button type="button" class="btn-home-map-filter is-active px-3 py-1 rounded-full bg-dark text-white border border-dark text-xs font-medium cursor-pointer transition-colors" data-map-category="all">All</button>
+            <div class="hero-quick-tags flex flex-wrap items-center gap-1.5 mb-4 text-xs" role="group" aria-label="Filter map by category">
+              <button type="button" class="btn-home-map-filter is-active px-3 py-1 rounded-full bg-dark text-white border border-dark text-xs font-medium cursor-pointer transition-colors shadow-2xs" data-map-category="all">All</button>
               <button type="button" class="btn-home-map-filter px-3 py-1 rounded-full bg-white hover:border-dark/30 text-dark/75 border border-dark/12 text-xs font-medium cursor-pointer transition-colors" data-map-category="Asian Food">Asian Food</button>
               <button type="button" class="btn-home-map-filter px-3 py-1 rounded-full bg-white hover:border-dark/30 text-dark/75 border border-dark/12 text-xs font-medium cursor-pointer transition-colors" data-map-category="Restaurant">Restaurant</button>
               <button type="button" class="btn-home-map-filter px-3 py-1 rounded-full bg-white hover:border-dark/30 text-dark/75 border border-dark/12 text-xs font-medium cursor-pointer transition-colors" data-map-category="Fast Food">Fast Food</button>
             </div>
 
             <!-- Non-Redundant Quest Progress Summary (Complements Header Lv./XP Pill) -->
-            <div class="w-full bg-white/80 rounded-xl border border-dark/10 p-3.5" id="home-player-hud">
-              <div class="flex items-center justify-between gap-2 mb-1.5 text-xs">
-                <span class="font-semibold text-dark" data-hud="rank-title">Novice Taster</span>
-                <div class="flex items-center gap-2.5 text-[11px] text-dark/65">
+            <div class="w-full bg-white rounded-xl border border-dark/12 p-3 sm:p-3.5 shadow-2xs" id="home-player-hud">
+              <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-1.5 sm:gap-2 mb-2 text-xs">
+                <div class="flex items-center gap-1.5">
+                  <span class="text-[10px] font-bold uppercase tracking-wider text-terracotta">Field Journal &middot;</span>
+                  <span class="font-semibold text-dark" data-hud="rank-title">Novice Taster</span>
+                </div>
+                <div class="flex items-center justify-between sm:justify-end gap-2.5 text-[11px] text-dark/65">
                   <span>
                     <strong class="font-semibold text-dark" data-hud="quests-count">0/4</strong> quests &middot;
                     <strong class="font-semibold text-dark" data-hud="badges-count">0/4</strong> badges
@@ -129,7 +148,7 @@ $questLinkPrefix = 'pages/';
               <!-- Interactive Leaflet Map Container -->
               <div
                 id="home-discovery-map"
-                class="w-full h-[260px] sm:h-[360px] lg:h-[400px] bg-[#EDE6D8] relative z-10 flex items-center justify-center"
+                class="w-full h-[260px] sm:h-[360px] lg:h-[400px] bg-[#EDE6D8] relative z-10 flex items-center justify-center overflow-hidden"
                 aria-label="Interactive Malang Restaurant Map"
               >
                 <span class="text-xs text-dark/55 font-medium">Loading interactive atlas...</span>
@@ -186,16 +205,17 @@ $questLinkPrefix = 'pages/';
     </section>
 
     <!-- 2: FEATURED RESTAURANTS (Continuous Discovery Surface Below Map) -->
-    <section class="pt-2 pb-8 md:pt-4 md:pb-10 border-b border-dark/10" aria-labelledby="popular-heading">
+    <section class="pt-4 pb-8 md:pt-6 md:pb-10 border-b border-dark/10" aria-labelledby="popular-heading">
       <div class="container max-w-[1280px] mx-auto px-4 md:px-6">
-        <header class="flex flex-col sm:flex-row sm:items-end justify-between gap-1.5 mb-4">
+        <header class="flex flex-col sm:flex-row sm:items-end justify-between gap-2 mb-5 pb-3 border-b border-dark/8">
           <div>
-            <h2 id="popular-heading" class="text-lg sm:text-xl font-semibold text-dark">Featured Malang Restaurants</h2>
-            <p id="popular-subtitle" class="text-xs text-dark/60">Select a restaurant card to focus its pin on the map above or view its full menu.</p>
+            <span class="inline-block text-[11px] font-bold text-terracotta tracking-[0.14em] uppercase mb-1">MALANG CULINARY ARCHIVE &middot; VOL. 01</span>
+            <h2 id="popular-heading" class="text-xl sm:text-2xl font-bold text-dark">Featured Malang Restaurants</h2>
+            <p id="popular-subtitle" class="text-xs text-dark/65 mt-0.5">Select a restaurant card to focus its pin on the map above or view its full menu.</p>
           </div>
-          <a href="pages/explore.php" class="text-xs font-medium text-terracotta whitespace-nowrap shrink-0 hover:underline no-underline">View all in Map Explorer &rarr;</a>
+          <a href="pages/explore.php" class="text-xs font-semibold text-terracotta whitespace-nowrap shrink-0 hover:underline no-underline">View all in Map Explorer &rarr;</a>
         </header>
-        <div class="grid grid-cols-1 md:grid-cols-3 gap-4 sm:gap-5">
+        <div class="grid grid-cols-1 md:grid-cols-3 gap-5 lg:gap-6">
           <?php foreach ($featuredRestaurants as $restaurant): ?>
             <?php require dirname(__DIR__) . '/partials/restaurant-card.php'; ?>
           <?php endforeach; ?>
@@ -206,7 +226,7 @@ $questLinkPrefix = 'pages/';
     <!-- 3: CULINARY TRAILS & QUESTS (Dark Section) -->
     <section id="quests-section" class="py-10 md:py-14 bg-[#24211D] text-cream border-b border-dark/20" aria-labelledby="quests-heading">
       <div class="container max-w-[1280px] mx-auto px-4 md:px-6">
-        <header class="flex flex-col sm:flex-row sm:items-end justify-between gap-2 mb-6">
+        <header class="flex flex-col sm:flex-row sm:items-end justify-between gap-2 mb-6 pb-3 border-b border-cream/10">
           <div>
             <span class="inline-block text-[11px] font-bold text-terracotta tracking-[0.14em] uppercase mb-1">Curated Trails</span>
             <h2 id="quests-heading" class="text-xl sm:text-2xl font-bold text-cream">Culinary Quests</h2>
@@ -216,7 +236,7 @@ $questLinkPrefix = 'pages/';
           </div>
         </header>
 
-        <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-4 sm:gap-5">
           <?php foreach ($quests as $quest): ?>
             <?php require dirname(__DIR__) . '/partials/quest-card.php'; ?>
           <?php endforeach; ?>
@@ -227,11 +247,11 @@ $questLinkPrefix = 'pages/';
     <!-- 4: ACHIEVEMENT BADGES (Explorer Passport Stamps) -->
     <section id="badges-section" class="py-10 md:py-12 bg-cream" aria-labelledby="badges-heading">
       <div class="container max-w-[1280px] mx-auto px-4 md:px-6">
-        <header class="flex items-baseline justify-between gap-3 mb-5">
+        <header class="flex items-baseline justify-between gap-3 mb-5 pb-2.5 border-b border-dark/8">
           <div>
             <span class="inline-block text-[11px] font-bold text-terracotta tracking-[0.14em] uppercase mb-1">Traveler Passport</span>
             <h2 id="badges-heading" class="text-lg sm:text-xl font-bold text-dark">Achievement Badges</h2>
-            <p class="text-xs text-dark/60">Earned by completing culinary quests.</p>
+            <p class="text-xs text-dark/60 mt-0.5">Earned by completing culinary quests.</p>
           </div>
           <span class="text-xs font-medium text-dark/60 shrink-0">
             <strong class="font-semibold text-dark" data-hud="badges-count">0/4</strong> unlocked
