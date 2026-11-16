@@ -33,8 +33,13 @@ class HomeController
         $allRestaurants = Restaurant::all();
         $quests = Quest::all();
 
-        // Rail 1: Featured in Malang (all verified spots)
-        $featuredRestaurants = array_slice($allRestaurants, 0, 5);
+        // Rail 1: Featured in Malang ordered sequentially by canonical atlas stop number
+        $orderedRestaurants = $allRestaurants;
+        usort(
+            $orderedRestaurants,
+            static fn(Restaurant $a, Restaurant $b): int => $a->getAtlasStopNumber() <=> $b->getAtlasStopNumber()
+        );
+        $featuredRestaurants = array_slice($orderedRestaurants, 0, 5);
 
         // Rail 2: Asian Dining & Specialties
         $asianRestaurants = array_values(array_filter(

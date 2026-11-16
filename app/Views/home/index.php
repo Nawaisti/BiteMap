@@ -126,20 +126,20 @@ $questLinkPrefix = 'pages/';
             <div class="bg-[#24211D] rounded-2xl border border-dark/20 shadow-md overflow-hidden text-cream">
 
               <!-- Atlas Board Header Bar -->
-              <div class="px-4 py-2.5 bg-[#24211D] border-b border-cream/10 flex items-center justify-between gap-2">
-                <div class="flex items-center gap-2">
-                  <span class="w-2 h-2 rounded-full bg-terracotta" aria-hidden="true"></span>
-                  <span class="text-xs font-semibold tracking-wider uppercase text-cream/80">The Culinary Atlas &middot; Klojen</span>
+              <div class="px-3.5 sm:px-4 py-2.5 bg-[#24211D] border-b border-cream/10 flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5">
+                <div class="flex items-center gap-2 min-w-0">
+                  <span class="w-2 h-2 rounded-full bg-terracotta shrink-0" aria-hidden="true"></span>
+                  <span class="text-[11px] sm:text-xs font-semibold tracking-[0.08em] sm:tracking-wider uppercase text-cream/85 whitespace-nowrap">The Culinary Atlas &middot; Klojen</span>
                 </div>
-                <div class="flex items-center gap-3">
+                <div class="flex items-center gap-3.5 shrink-0 ml-auto">
                   <button
                     type="button"
                     id="btn-home-reset-map"
-                    class="text-xs font-medium text-cream/65 hover:text-cream bg-transparent border-0 p-0 cursor-pointer transition-colors"
+                    class="text-xs font-medium text-cream/70 hover:text-cream bg-transparent border-0 p-0 cursor-pointer transition-colors whitespace-nowrap"
                   >
                     Reset View
                   </button>
-                  <a href="pages/explore.php" class="text-xs font-semibold text-terracotta hover:underline no-underline">
+                  <a href="pages/explore.php" class="text-xs font-semibold text-terracotta hover:underline no-underline whitespace-nowrap">
                     Full Atlas &rarr;
                   </a>
                 </div>
@@ -163,8 +163,8 @@ $questLinkPrefix = 'pages/';
                 <div class="min-w-0">
                   <div class="flex items-center gap-2 mb-0.5">
                     <span class="text-[10px] font-bold text-terracotta uppercase tracking-wider" data-inspector="stop-label">STOP 01 &middot; KLOJEN</span>
-                    <span class="text-[10px] text-cream/40" aria-hidden="true">&bull;</span>
-                    <span class="text-[11px] text-cream/50" data-inspector="quest-tag"></span>
+                    <span class="text-[10px] text-cream/40 hidden" aria-hidden="true" data-inspector="quest-sep">&bull;</span>
+                    <span class="text-[11px] text-cream/50 hidden" data-inspector="quest-tag"></span>
                   </div>
                   <h3 class="text-base font-semibold text-cream leading-snug" data-inspector="name">Okiru Ramen</h3>
                   <p class="text-xs text-cream/65 leading-snug mt-0.5" data-inspector="meta">Asian Food &middot; Jl. Bandung No. 5, Klojen</p>

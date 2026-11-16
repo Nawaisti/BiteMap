@@ -6566,24 +6566,33 @@ function renderQuestUI(precomputedStats = null) {
         if (!restId) return;
         const isCheckedIn = Boolean(state.completedActions[`checkin:${restId}`]);
         const isTextLink = btn.classList.contains('bg-transparent');
+        const isDarkInspector = btn.getAttribute('data-inspector') === 'checkin-btn'
+            || Boolean(btn.closest('#home-selected-inspector, #selected-marker-inspector'));
+
         if (isCheckedIn) {
             btn.innerHTML = isTextLink ? 'Checked in' : '<span>Checked In</span>';
-            if (!isTextLink) {
-                btn.classList.add('bg-[#6F8064]/12', 'text-[#6F8064]', 'border-[#6F8064]/25');
-                btn.classList.remove('bg-dark/[0.04]', 'text-dark/80', 'border-dark/12');
-            } else {
+            if (isTextLink) {
                 btn.classList.add('text-[#506346]', 'font-semibold');
                 btn.classList.remove('text-terracotta');
+            } else if (isDarkInspector) {
+                btn.classList.add('bg-[#6F8064]/25', 'text-cream', 'border-[#6F8064]/60');
+                btn.classList.remove('bg-cream/10', 'border-cream/15', 'bg-dark/[0.04]', 'text-dark/80', 'border-dark/12');
+            } else {
+                btn.classList.add('bg-[#6F8064]/12', 'text-[#6F8064]', 'border-[#6F8064]/25');
+                btn.classList.remove('bg-dark/[0.04]', 'text-dark/80', 'border-dark/12');
             }
             btn.setAttribute('aria-pressed', 'true');
         } else {
             btn.innerHTML = isTextLink ? 'Check in' : '<span>Check In &middot; +25 XP</span>';
-            if (!isTextLink) {
-                btn.classList.remove('bg-[#6F8064]/12', 'text-[#6F8064]', 'border-[#6F8064]/25');
-                btn.classList.add('bg-dark/[0.04]', 'text-dark/80', 'border-dark/12');
-            } else {
+            if (isTextLink) {
                 btn.classList.remove('text-[#506346]', 'font-semibold');
                 btn.classList.add('text-terracotta');
+            } else if (isDarkInspector) {
+                btn.classList.remove('bg-[#6F8064]/25', 'border-[#6F8064]/60', 'bg-dark/[0.04]', 'text-dark/80', 'border-dark/12');
+                btn.classList.add('bg-cream/10', 'text-cream', 'border-cream/15');
+            } else {
+                btn.classList.remove('bg-[#6F8064]/12', 'text-[#6F8064]', 'border-[#6F8064]/25');
+                btn.classList.add('bg-dark/[0.04]', 'text-dark/80', 'border-dark/12');
             }
             btn.setAttribute('aria-pressed', 'false');
         }
@@ -6666,6 +6675,10 @@ function updateSelectedInspector(inspectorEl, restaurant, isHome = false) {
     const nameEl = inspectorEl.querySelector('[data-inspector="name"]');
     const metaEl = inspectorEl.querySelector('[data-inspector="meta"]');
     const questEl = inspectorEl.querySelector('[data-inspector="quest-tag"]');
+    const questSep = inspectorEl.querySelector('[data-inspector="quest-sep"]')
+        || (questEl && questEl.previousElementSibling && questEl.previousElementSibling.getAttribute('aria-hidden') === 'true'
+            ? questEl.previousElementSibling
+            : null);
     const checkinBtn = inspectorEl.querySelector('[data-inspector="checkin-btn"]');
     const detailLink = inspectorEl.querySelector('[data-inspector="detail-link"]');
 
@@ -6677,7 +6690,13 @@ function updateSelectedInspector(inspectorEl, restaurant, isHome = false) {
         metaEl.textContent = `${restaurant.category}${restaurant.cuisine ? ' \u00b7 ' + restaurant.cuisine : ''} \u00b7 ${restaurant.location || 'Malang'}`;
     }
     if (questEl) {
-        questEl.textContent = '';
+        const questText = '';
+        questEl.textContent = questText;
+        const isEmpty = questText.trim() === '';
+        questEl.classList.toggle('hidden', isEmpty);
+        if (questSep) {
+            questSep.classList.toggle('hidden', isEmpty);
+        }
     }
     if (checkinBtn) {
         checkinBtn.setAttribute('data-checkin-restaurant', restaurant.id);

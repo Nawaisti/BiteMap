@@ -220,8 +220,8 @@ $categoryBadges = [
                 <div class="min-w-0">
                   <div class="flex items-center gap-2 mb-0.5">
                     <span class="text-[10px] font-bold text-terracotta uppercase tracking-wider" data-inspector="stop-label">STOP 01 &middot; KLOJEN</span>
-                    <span class="text-[10px] text-cream/40" aria-hidden="true">&bull;</span>
-                    <span class="text-[11px] text-cream/50" data-inspector="quest-tag"></span>
+                    <span class="text-[10px] text-cream/40 hidden" aria-hidden="true" data-inspector="quest-sep">&bull;</span>
+                    <span class="text-[11px] text-cream/50 hidden" data-inspector="quest-tag"></span>
                   </div>
                   <h3 class="text-base font-semibold text-cream leading-snug" data-inspector="name">Okiru Ramen</h3>
                   <p class="text-xs text-cream/65 leading-snug mt-0.5" data-inspector="meta">Asian Food &middot; Jl. Bandung No. 5, Klojen</p>
