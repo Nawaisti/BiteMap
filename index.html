@@ -171,20 +171,20 @@
             <div class="bg-[#24211D] rounded-2xl border border-dark/20 shadow-md overflow-hidden text-cream">
 
               <!-- Atlas Board Header Bar -->
-              <div class="px-4 py-2.5 bg-[#24211D] border-b border-cream/10 flex items-center justify-between gap-2">
-                <div class="flex items-center gap-2">
-                  <span class="w-2 h-2 rounded-full bg-terracotta" aria-hidden="true"></span>
-                  <span class="text-xs font-semibold tracking-wider uppercase text-cream/80">The Culinary Atlas &middot; Klojen</span>
+              <div class="px-3.5 sm:px-4 py-2.5 bg-[#24211D] border-b border-cream/10 flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5">
+                <div class="flex items-center gap-2 min-w-0">
+                  <span class="w-2 h-2 rounded-full bg-terracotta shrink-0" aria-hidden="true"></span>
+                  <span class="text-[11px] sm:text-xs font-semibold tracking-[0.08em] sm:tracking-wider uppercase text-cream/85 whitespace-nowrap">The Culinary Atlas &middot; Klojen</span>
                 </div>
-                <div class="flex items-center gap-3">
+                <div class="flex items-center gap-3.5 shrink-0 ml-auto">
                   <button
                     type="button"
                     id="btn-home-reset-map"
-                    class="text-xs font-medium text-cream/65 hover:text-cream bg-transparent border-0 p-0 cursor-pointer transition-colors"
+                    class="text-xs font-medium text-cream/70 hover:text-cream bg-transparent border-0 p-0 cursor-pointer transition-colors whitespace-nowrap"
                   >
                     Reset View
                   </button>
-                  <a href="pages/explore.html" class="text-xs font-semibold text-terracotta hover:underline no-underline">
+                  <a href="pages/explore.html" class="text-xs font-semibold text-terracotta hover:underline no-underline whitespace-nowrap">
                     Full Atlas &rarr;
                   </a>
                 </div>
@@ -208,8 +208,8 @@
                 <div class="min-w-0">
                   <div class="flex items-center gap-2 mb-0.5">
                     <span class="text-[10px] font-bold text-terracotta uppercase tracking-wider" data-inspector="stop-label">STOP 01 &middot; KLOJEN</span>
-                    <span class="text-[10px] text-cream/40" aria-hidden="true">&bull;</span>
-                    <span class="text-[11px] text-cream/50" data-inspector="quest-tag"></span>
+                    <span class="text-[10px] text-cream/40 hidden" aria-hidden="true" data-inspector="quest-sep">&bull;</span>
+                    <span class="text-[11px] text-cream/50 hidden" data-inspector="quest-tag"></span>
                   </div>
                   <h3 class="text-base font-semibold text-cream leading-snug" data-inspector="name">Okiru Ramen</h3>
                   <p class="text-xs text-cream/65 leading-snug mt-0.5" data-inspector="meta">Asian Food &middot; Jl. Bandung No. 5, Klojen</p>
@@ -323,66 +323,6 @@
 </article>
                       <article
   class="restaurant-card group transition-all duration-200"
-  data-id="burger-king-ijen-besar-malang"
-  data-restaurant-id="burger-king-ijen-besar-malang"
-  data-name="Burger King Ijen Besar Malang"
-  data-category="Fast Food"
-  data-lat="-7.96589"
-  data-lon="112.62495"
->
-  <div class="restaurant-card-media relative">
-    <a href="pages/restaurant.html?id=burger-king-ijen-besar-malang" class="block" aria-label="View Burger King Ijen Besar Malang" tabindex="-1">
-      <div
-        class="restaurant-card-image relative"
-        aria-hidden="true"
-                  style="background-image: url('assets/restaurants/burger-king-ijen-besar-malang/exterior/Screenshot_20261013_130205_Maps.jpg'); background-size: cover; background-position: center;"
-              >
-        <span class="absolute top-3 left-3 inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-white/95 backdrop-blur-xs text-dark shadow-2xs">
-          <span class="w-1.5 h-1.5 rounded-full bg-[#6F8064]"></span>
-          Open 24 hours        </span>
-        <span class="absolute top-3 right-3 inline-flex items-center px-2 py-0.5 rounded text-[10px] font-bold tracking-wider bg-dark/90 backdrop-blur-xs text-white uppercase shadow-2xs">
-          STOP 03        </span>
-      </div>
-    </a>
-    <button type="button" class="btn-favorite" aria-label="Save Burger King Ijen Besar Malang to favorites" aria-pressed="false">
-      <span aria-hidden="true">&hearts;</span>
-    </button>
-  </div>
-
-  <a href="pages/restaurant.html?id=burger-king-ijen-besar-malang" class="card-link-wrapper" aria-label="View Burger King Ijen Besar Malang">
-    <div class="restaurant-card-content">
-      <h3 class="text-lead">Burger King Ijen Besar Malang</h3>
-      <p class="text-xs text-dark/65 mb-1">
-        Fast Food &middot; American / Burger      </p>
-      <p class="text-meta text-muted">
-                  <span aria-hidden="true">&#9733;</span> 4.5                          &middot; 1.4 km                          <span class="text-[11px] text-dark/45">&middot; Demo/Est.</span>
-              </p>
-    </div>
-  </a>
-
-  <!-- Card Actions -->
-  <div class="px-4 py-2.5 border-t border-dark/8 flex items-center justify-between gap-2">
-    <button
-      type="button"
-      class="btn-focus-map text-xs font-medium text-dark/70 hover:text-terracotta transition-colors cursor-pointer bg-transparent border-0 p-0"
-      data-focus-restaurant="burger-king-ijen-besar-malang"
-      aria-label="Locate Burger King Ijen Besar Malang on map"
-    >
-      Focus on Map
-    </button>
-
-    <button
-      type="button"
-      class="btn-quest-checkin inline-flex items-center px-2.5 py-1 rounded-full bg-dark/[0.04] hover:bg-terracotta hover:text-white hover:border-terracotta text-dark/80 text-[11px] font-medium transition-colors cursor-pointer border border-dark/12"
-      data-checkin-restaurant="burger-king-ijen-besar-malang"
-      data-restaurant-name="Burger King Ijen Besar Malang"
-    >
-      <span>Check In &middot; +25 XP</span>
-    </button>
-  </div>
-</article>
-                      <article
-  class="restaurant-card group transition-all duration-200"
   data-id="dialogi-signature-malang"
   data-restaurant-id="dialogi-signature-malang"
   data-name="Dialoogi Signature Restaurant Malang"
@@ -436,6 +376,66 @@
       class="btn-quest-checkin inline-flex items-center px-2.5 py-1 rounded-full bg-dark/[0.04] hover:bg-terracotta hover:text-white hover:border-terracotta text-dark/80 text-[11px] font-medium transition-colors cursor-pointer border border-dark/12"
       data-checkin-restaurant="dialogi-signature-malang"
       data-restaurant-name="Dialoogi Signature Restaurant Malang"
+    >
+      <span>Check In &middot; +25 XP</span>
+    </button>
+  </div>
+</article>
+                      <article
+  class="restaurant-card group transition-all duration-200"
+  data-id="burger-king-ijen-besar-malang"
+  data-restaurant-id="burger-king-ijen-besar-malang"
+  data-name="Burger King Ijen Besar Malang"
+  data-category="Fast Food"
+  data-lat="-7.96589"
+  data-lon="112.62495"
+>
+  <div class="restaurant-card-media relative">
+    <a href="pages/restaurant.html?id=burger-king-ijen-besar-malang" class="block" aria-label="View Burger King Ijen Besar Malang" tabindex="-1">
+      <div
+        class="restaurant-card-image relative"
+        aria-hidden="true"
+                  style="background-image: url('assets/restaurants/burger-king-ijen-besar-malang/exterior/Screenshot_20261013_130205_Maps.jpg'); background-size: cover; background-position: center;"
+              >
+        <span class="absolute top-3 left-3 inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-white/95 backdrop-blur-xs text-dark shadow-2xs">
+          <span class="w-1.5 h-1.5 rounded-full bg-[#6F8064]"></span>
+          Open 24 hours        </span>
+        <span class="absolute top-3 right-3 inline-flex items-center px-2 py-0.5 rounded text-[10px] font-bold tracking-wider bg-dark/90 backdrop-blur-xs text-white uppercase shadow-2xs">
+          STOP 03        </span>
+      </div>
+    </a>
+    <button type="button" class="btn-favorite" aria-label="Save Burger King Ijen Besar Malang to favorites" aria-pressed="false">
+      <span aria-hidden="true">&hearts;</span>
+    </button>
+  </div>
+
+  <a href="pages/restaurant.html?id=burger-king-ijen-besar-malang" class="card-link-wrapper" aria-label="View Burger King Ijen Besar Malang">
+    <div class="restaurant-card-content">
+      <h3 class="text-lead">Burger King Ijen Besar Malang</h3>
+      <p class="text-xs text-dark/65 mb-1">
+        Fast Food &middot; American / Burger      </p>
+      <p class="text-meta text-muted">
+                  <span aria-hidden="true">&#9733;</span> 4.5                          &middot; 1.4 km                          <span class="text-[11px] text-dark/45">&middot; Demo/Est.</span>
+              </p>
+    </div>
+  </a>
+
+  <!-- Card Actions -->
+  <div class="px-4 py-2.5 border-t border-dark/8 flex items-center justify-between gap-2">
+    <button
+      type="button"
+      class="btn-focus-map text-xs font-medium text-dark/70 hover:text-terracotta transition-colors cursor-pointer bg-transparent border-0 p-0"
+      data-focus-restaurant="burger-king-ijen-besar-malang"
+      aria-label="Locate Burger King Ijen Besar Malang on map"
+    >
+      Focus on Map
+    </button>
+
+    <button
+      type="button"
+      class="btn-quest-checkin inline-flex items-center px-2.5 py-1 rounded-full bg-dark/[0.04] hover:bg-terracotta hover:text-white hover:border-terracotta text-dark/80 text-[11px] font-medium transition-colors cursor-pointer border border-dark/12"
+      data-checkin-restaurant="burger-king-ijen-besar-malang"
+      data-restaurant-name="Burger King Ijen Besar Malang"
     >
       <span>Check In &middot; +25 XP</span>
     </button>
