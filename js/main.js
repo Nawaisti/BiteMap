@@ -1208,6 +1208,7 @@ let CATALOG_STATUS = 'initial';
 let CATALOG_SOURCE = 'static-fallback';
 let CATALOG_ERROR = null;
 let CATALOG_HAS_REMOTE = false;
+let CATALOG_VERSION = 0;
 let CATALOG_READY = Promise.resolve([...ACTIVE_RESTAURANTS]);
 let activeCatalogHydrationPromise = null;
 
@@ -1277,6 +1278,7 @@ function hydrateRestaurantCatalog(options = {}) {
                     CATALOG_STATUS = 'ready';
                     CATALOG_ERROR = null;
                     CATALOG_HAS_REMOTE = true;
+                    CATALOG_VERSION += 1;
                     return getRestaurants();
                 } catch (err) {
                     errors.push(`${candidate.source}: ${(err && err.message) ? err.message : 'Request failed'}`);
@@ -1322,6 +1324,10 @@ function getCatalogError() {
 
 function getCatalogReady() {
     return CATALOG_READY;
+}
+
+function getCatalogVersion() {
+    return CATALOG_VERSION;
 }
 
 /**
@@ -3189,7 +3195,12 @@ if (typeof window !== 'undefined') {
         getCatalogSource,
         getCatalogError,
         getCatalogReady,
+        getCatalogVersion,
         resolveCatalogApiUrl,
+        filterRestaurants,
+        syncExploreMapMarkers,
+        refreshExploreAfterCatalogHydration,
+        getActiveExploreDiscoveryMap: () => (typeof activeExploreDiscoveryMap !== 'undefined' ? activeExploreDiscoveryMap : null),
         renderHomepageRails,
         refreshHomeAfterCatalogHydration,
         getActiveHomeDiscoveryMap: () => (typeof activeHomeDiscoveryMap !== 'undefined' ? activeHomeDiscoveryMap : null),
@@ -3535,66 +3546,135 @@ function initHeroSearch() {
  * @param {string} [options.sort] - Sort criteria: 'Recommended' | 'Rating' | 'Distance' | 'Name'
  * @returns {Array<Object>} - Filtered and sorted restaurant objects
  */
+/**
+ * Normalizes a free-text Explore location/district filter into a searchable substring.
+ * Treats empty values and the generic "Malang" city default as unrestricted so newly
+ * added Malang restaurants remain visible unless a street or district is specified.
+ * @param {string|null|undefined} rawLoc
+ * @returns {string}
+ */
+function normalizeLocationFilterToken(rawLoc) {
+    if (!rawLoc || typeof rawLoc !== 'string') return '';
+    const trimmed = rawLoc.trim().toLowerCase();
+    if (!trimmed || trimmed === 'malang' || trimmed === 'kota malang' || trimmed === 'malang, east java') {
+        return '';
+    }
+    const stripped = trimmed
+        .replace(/,\s*(kota\s+)?malang(\s*,\s*(east\s+java|jawa\s+timur))?$/i, '')
+        .trim();
+    if (!stripped || stripped === 'malang') return '';
+    return stripped;
+}
+
+/**
+ * Evaluates whether a restaurant matches a lowercase Explore search query
+ * across name, category, cuisine, description, location, and menu items safely.
+ * @param {object} restaurant
+ * @param {string} queryLower
+ * @returns {boolean}
+ */
+function restaurantMatchesQuery(restaurant, queryLower) {
+    if (!restaurant || typeof restaurant !== 'object') return false;
+    const textFields = [
+        restaurant.name,
+        restaurant.category,
+        restaurant.cuisine,
+        restaurant.description,
+        restaurant.location,
+    ];
+    for (let i = 0; i < textFields.length; i++) {
+        const val = textFields[i];
+        if (typeof val === 'string' && val.toLowerCase().includes(queryLower)) {
+            return true;
+        }
+    }
+    if (Array.isArray(restaurant.menu)) {
+        for (let i = 0; i < restaurant.menu.length; i++) {
+            const cat = restaurant.menu[i];
+            if (!cat || typeof cat !== 'object') continue;
+            if (typeof cat.category === 'string' && cat.category.toLowerCase().includes(queryLower)) {
+                return true;
+            }
+            if (Array.isArray(cat.items)) {
+                for (let j = 0; j < cat.items.length; j++) {
+                    const item = cat.items[j];
+                    const itemName = item && typeof item === 'object' ? item.name : item;
+                    if (typeof itemName === 'string' && itemName.toLowerCase().includes(queryLower)) {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    return false;
+}
+
 function filterRestaurants(restaurants, options = {}) {
     if (!Array.isArray(restaurants)) return [];
 
+    const source = typeof deduplicateRestaurantsById === 'function'
+        ? deduplicateRestaurantsById(restaurants)
+        : restaurants;
+
     const query = (options.query || '').trim().toLowerCase();
+    const locToken = normalizeLocationFilterToken(options.location || '');
     const chipCat = (options.chipCategory || '').trim().toLowerCase();
     const selectCat = (options.selectCategory || '').trim().toLowerCase();
     const selectCui = (options.selectCuisine || '').trim().toLowerCase();
-    const minRating = typeof options.minRating === 'number' ? options.minRating : 0;
-    const maxDistance = typeof options.maxDistance === 'number' ? options.maxDistance : 999;
+    const minRating = typeof options.minRating === 'number' && Number.isFinite(options.minRating) ? options.minRating : 0;
+    const maxDistance = typeof options.maxDistance === 'number' && Number.isFinite(options.maxDistance) ? options.maxDistance : 999;
     const openNow = Boolean(options.openNow);
     const sort = options.sort || 'Recommended';
 
-    const results = restaurants.filter(r => {
-        // 1. Search query: case-insensitive, whitespace tolerant, matches name, category, cuisine, description
-        if (query) {
-            const nameMatch = r.name && r.name.toLowerCase().includes(query);
-            const catMatch = r.category && r.category.toLowerCase().includes(query);
-            const cuiMatch = r.cuisine && r.cuisine.toLowerCase().includes(query);
-            const descMatch = r.description && r.description.toLowerCase().includes(query);
-            if (!nameMatch && !catMatch && !cuiMatch && !descMatch) {
+    const results = source.filter(r => {
+        // 1. Search query: matches name, category, cuisine, description, location, or menu items
+        if (query && !restaurantMatchesQuery(r, query)) {
+            return false;
+        }
+
+        // 2. Location / district filter when a specific district or street is entered
+        if (locToken) {
+            if (!r.location || typeof r.location !== 'string' || !r.location.toLowerCase().includes(locToken)) {
                 return false;
             }
         }
 
-        // 2. Category Chip: matches canonical r.category
+        // 3. Category Chip: matches r.category safely
         if (chipCat) {
-            if (!r.category || !r.category.toLowerCase().includes(chipCat)) {
+            if (!r.category || typeof r.category !== 'string' || !r.category.toLowerCase().includes(chipCat)) {
                 return false;
             }
         }
 
-        // 3. Category Select: matches canonical r.category
+        // 4. Category Select: matches r.category safely
         if (selectCat) {
-            if (!r.category || !r.category.toLowerCase().includes(selectCat)) {
+            if (!r.category || typeof r.category !== 'string' || !r.category.toLowerCase().includes(selectCat)) {
                 return false;
             }
         }
 
-        // 4. Cuisine Select: matches canonical r.cuisine
+        // 5. Cuisine Select: matches r.cuisine safely
         if (selectCui) {
-            if (!r.cuisine || !r.cuisine.toLowerCase().includes(selectCui)) {
+            if (!r.cuisine || typeof r.cuisine !== 'string' || !r.cuisine.toLowerCase().includes(selectCui)) {
                 return false;
             }
         }
 
-        // 5. Rating Filter: matches r.rating >= minRating
+        // 6. Rating Filter: excludes null/missing ratings when minimum rating > 0
         if (minRating > 0) {
-            if (typeof r.rating !== 'number' || r.rating < minRating) {
+            if (typeof r.rating !== 'number' || !Number.isFinite(r.rating) || r.rating < minRating) {
                 return false;
             }
         }
 
-        // 6. Distance Filter: matches r.distance <= maxDistance (graceful if distance missing)
+        // 7. Distance Filter: excludes null/missing distances when maximum distance < 999
         if (maxDistance < 999) {
-            if (typeof r.distance !== 'number' || r.distance > maxDistance) {
+            if (typeof r.distance !== 'number' || !Number.isFinite(r.distance) || r.distance > maxDistance) {
                 return false;
             }
         }
 
-        // 7. Open Now Filter: matches verified operating hours
+        // 8. Open Now Filter: matches verified operating hours safely
         if (openNow) {
             if (!isRestaurantOpenNow(r)) {
                 return false;
@@ -3604,30 +3684,30 @@ function filterRestaurants(restaurants, options = {}) {
         return true;
     });
 
-    // 7. Sorting
+    // 9. Sorting (handles nullable ratings/distances and missing names safely)
     if (sort === 'Rating') {
         results.sort((a, b) => {
-            const ra = typeof a.rating === 'number' ? a.rating : -1;
-            const rb = typeof b.rating === 'number' ? b.rating : -1;
+            const ra = (typeof a.rating === 'number' && Number.isFinite(a.rating)) ? a.rating : -1;
+            const rb = (typeof b.rating === 'number' && Number.isFinite(b.rating)) ? b.rating : -1;
             if (rb !== ra) return rb - ra;
-            return restaurants.indexOf(a) - restaurants.indexOf(b);
+            return source.indexOf(a) - source.indexOf(b);
         });
     } else if (sort === 'Distance') {
         results.sort((a, b) => {
-            const da = typeof a.distance === 'number' ? a.distance : 999;
-            const db = typeof b.distance === 'number' ? b.distance : 999;
+            const da = (typeof a.distance === 'number' && Number.isFinite(a.distance)) ? a.distance : 999999;
+            const db = (typeof b.distance === 'number' && Number.isFinite(b.distance)) ? b.distance : 999999;
             if (da !== db) return da - db;
-            return restaurants.indexOf(a) - restaurants.indexOf(b);
+            return source.indexOf(a) - source.indexOf(b);
         });
     } else if (sort === 'Name') {
         results.sort((a, b) => {
-            const na = a.name || '';
-            const nb = b.name || '';
+            const na = String(a.name || '');
+            const nb = String(b.name || '');
             return na.localeCompare(nb);
         });
     } else {
-        // 'Recommended' / Default order preserves canonical dataset position
-        results.sort((a, b) => restaurants.indexOf(a) - restaurants.indexOf(b));
+        // 'Recommended' / Default order preserves active catalog position
+        results.sort((a, b) => source.indexOf(a) - source.indexOf(b));
     }
 
     return results;
@@ -3637,10 +3717,24 @@ function filterRestaurants(restaurants, options = {}) {
 // Explore Filters & Sorting
 // ==========================================
 
+let activeExploreRefreshHandler = null;
+
+/**
+ * Refreshes Explore cards, active filters, map markers, and API status banner
+ * once async Catalog Store hydration settles. No-op when not on Explore page.
+ * @param {{ force?: boolean, preservePageLimit?: boolean }} [options]
+ */
+function refreshExploreAfterCatalogHydration(options = {}) {
+    if (typeof activeExploreRefreshHandler === 'function') {
+        return activeExploreRefreshHandler(options);
+    }
+    return undefined;
+}
+
 function initExploreFilters() {
     const searchInput = $('#explore-search');
     const categoryBadges = $$('.badge-category');
-    
+
     // Select existing filter controls
     const filterCatSelect = $('select[aria-label="Category filter"]');
     const filterCuiSelect = $('select[aria-label="Cuisine filter"]');
@@ -3649,10 +3743,14 @@ function initExploreFilters() {
     const sortSelect = $('#sort-results');
 
     if (!searchInput && categoryBadges.length === 0) return;
-    if (searchInput && searchInput.dataset.filtersBound) return;
-    if (searchInput) searchInput.dataset.filtersBound = 'true';
+    const mainContent = (searchInput && typeof searchInput.closest === 'function' && searchInput.closest('main'))
+        || (categoryBadges[0] && typeof categoryBadges[0].closest === 'function' && categoryBadges[0].closest('main'))
+        || document;
+    if (searchInput && searchInput.dataset && searchInput.dataset.filtersBound) return;
+    if (mainContent && mainContent.dataset && mainContent.dataset.exploreFiltersBound) return;
+    if (searchInput && searchInput.dataset) searchInput.dataset.filtersBound = 'true';
+    if (mainContent && mainContent.dataset) mainContent.dataset.exploreFiltersBound = 'true';
 
-    const mainContent = (searchInput && searchInput.closest('main')) || (categoryBadges[0] && categoryBadges[0].closest('main')) || document;
     const restaurantGrid = $('.restaurant-grid', mainContent);
     const emptyState = $('.empty-state', mainContent);
     const resultsCountEl = $('#results-count', mainContent) || $('.restaurant-results .text-meta', mainContent);
@@ -3681,7 +3779,11 @@ function initExploreFilters() {
         cardMap.clear();
         const cards = $$('.restaurant-card', restaurantGrid);
         cards.forEach(card => {
-            const id = card.dataset.id || (card.querySelector('a')?.href.match(/id=([^&]+)/) || [])[1];
+            const hrefMatch = card.querySelector('a')?.getAttribute('href')?.match(/id=([^&]+)/)
+                || card.querySelector('a')?.href?.match(/id=([^&]+)/);
+            const id = (card.dataset && (card.dataset.id || card.dataset.restaurantId))
+                || (hrefMatch && decodeURIComponent(hrefMatch[1]))
+                || null;
             if (id) {
                 cardMap.set(id, card);
             }
@@ -3689,27 +3791,41 @@ function initExploreFilters() {
     }
     indexCanonicalCards();
 
-    function restoreCanonicalGrid() {
+    function syncExploreCardsWithCatalog() {
         if (!restaurantGrid) return;
-        renderRestaurantCards(getRestaurants(), restaurantGrid);
+        const catalogList = typeof deduplicateRestaurantsById === 'function'
+            ? deduplicateRestaurantsById(getRestaurants())
+            : getRestaurants();
+        renderRestaurantCards(catalogList, restaurantGrid);
         indexCanonicalCards();
         initFavorites(restaurantGrid);
+        if (typeof renderQuestUI === 'function') {
+            renderQuestUI();
+        }
+    }
+
+    function restoreCanonicalGrid() {
+        syncExploreCardsWithCatalog();
     }
 
     let debounceTimer = null;
-    const urlParams = new URLSearchParams(window.location.search);
+    let locDebounceTimer = null;
+    const urlSearchStr = (typeof window !== 'undefined' && window.location && typeof window.location.search === 'string')
+        ? window.location.search
+        : '';
+    const urlParams = new URLSearchParams(urlSearchStr);
     const initialQuery = urlParams.get('q');
     const initialCategory = urlParams.get('category');
     const initialLoc = urlParams.get('loc');
-    
+
     let currentCategory = '';
 
-    if (searchInput && initialQuery) {
+    if (searchInput && initialQuery && !searchInput.value) {
         searchInput.value = initialQuery;
     }
 
     if (locationInput) {
-        locationInput.value = initialLoc || 'Malang';
+        locationInput.value = initialLoc || locationInput.value || 'Malang';
     }
 
     if (initialCategory) {
@@ -3718,19 +3834,27 @@ function initExploreFilters() {
 
     function getCategoryName(badge) {
         let text = '';
-        badge.childNodes.forEach(node => {
-            if (node.nodeType === Node.TEXT_NODE) text += node.textContent;
-        });
+        if (badge.childNodes && badge.childNodes.length > 0) {
+            badge.childNodes.forEach(node => {
+                if (node.nodeType === 3) text += node.textContent;
+            });
+        }
+        if (!text && typeof badge.textContent === 'string') {
+            text = badge.textContent;
+        }
         return text.trim().toLowerCase();
     }
 
     function updateCategoryUI() {
         categoryBadges.forEach(badge => {
-            if (badge.tagName.toLowerCase() === 'a' && badge.getAttribute('href') !== '#') {
+            const badgeText = getCategoryName(badge);
+            const isMatch = Boolean(currentCategory && badgeText === currentCategory);
+            if (badge.tagName && badge.tagName.toLowerCase() === 'a' && badge.getAttribute('href') !== '#') {
+                badge.classList.toggle('is-active', isMatch);
+                badge.setAttribute('aria-pressed', isMatch ? 'true' : 'false');
                 return;
             }
-            const badgeText = getCategoryName(badge);
-            if (badgeText === currentCategory) {
+            if (isMatch) {
                 badge.classList.remove('badge-neutral');
                 badge.classList.add('badge-primary');
                 badge.setAttribute('aria-pressed', 'true');
@@ -3748,6 +3872,7 @@ function initExploreFilters() {
         }
 
         const queryText = searchInput ? searchInput.value.trim() : '';
+        const locText = locationInput ? locationInput.value.trim() : '';
 
         // Read native select states
         let selectCategory = '';
@@ -3759,7 +3884,7 @@ function initExploreFilters() {
         if (filterCuiSelect && filterCuiSelect.value && filterCuiSelect.value !== 'Cuisine') {
             selectCuisine = filterCuiSelect.value.trim().toLowerCase();
         }
-        
+
         // Extract numeric constraints (e.g. "< 5 km" -> 5)
         let maxDistance = 999;
         if (filterDistSelect && filterDistSelect.value && filterDistSelect.value !== 'Distance') {
@@ -3776,10 +3901,13 @@ function initExploreFilters() {
         const sortVal = sortSelect ? sortSelect.value : 'Recommended';
         const isOpenNow = Boolean(btnFilterOpenNow && btnFilterOpenNow.classList.contains('is-active'));
 
-        // Filter and sort canonical dataset
-        const allRestaurants = getRestaurants();
+        // Filter and sort active Catalog Store dataset
+        const allRestaurants = typeof deduplicateRestaurantsById === 'function'
+            ? deduplicateRestaurantsById(getRestaurants())
+            : getRestaurants();
         const filtered = filterRestaurants(allRestaurants, {
             query: queryText,
+            location: locText,
             chipCategory: currentCategory,
             selectCategory,
             selectCuisine,
@@ -3791,9 +3919,13 @@ function initExploreFilters() {
 
         const pagedResults = filtered.slice(0, currentLimit);
         const pagedIds = new Set(pagedResults.map(r => r.id));
-        let visibleCount = 0;
 
-        // Ensure canonical cards are indexed
+        // Heal partial SSR grids or render initially empty grids when catalog contains matching entries
+        if (restaurantGrid && (filtered.some(r => !cardMap.has(r.id)) || (allRestaurants.length > 0 && cardMap.size === 0))) {
+            syncExploreCardsWithCatalog();
+        }
+
+        let visibleCount = 0;
         const currentCards = $$('.restaurant-card', restaurantGrid);
         if (cardMap.size !== currentCards.length) {
             indexCanonicalCards();
@@ -3801,8 +3933,12 @@ function initExploreFilters() {
 
         // Toggle card visibility in DOM
         currentCards.forEach(card => {
-            const id = card.dataset.id || (card.querySelector('a')?.href.match(/id=([^&]+)/) || [])[1];
-            if (pagedIds.has(id)) {
+            const hrefMatch = card.querySelector('a')?.getAttribute('href')?.match(/id=([^&]+)/)
+                || card.querySelector('a')?.href?.match(/id=([^&]+)/);
+            const id = (card.dataset && (card.dataset.id || card.dataset.restaurantId))
+                || (hrefMatch && decodeURIComponent(hrefMatch[1]))
+                || null;
+            if (id && pagedIds.has(id)) {
                 card.hidden = false;
                 card.style.display = '';
                 visibleCount++;
@@ -3829,8 +3965,10 @@ function initExploreFilters() {
         }
 
         // Determine if any non-default filter is currently active
+        const hasCustomLoc = normalizeLocationFilterToken(locText) !== '';
         const hasActiveFilters = Boolean(
             queryText ||
+            hasCustomLoc ||
             currentCategory ||
             selectCategory ||
             selectCuisine ||
@@ -3897,27 +4035,35 @@ function initExploreFilters() {
                 btnClearFilters.setAttribute('aria-hidden', 'true');
             }
         }
-        
+
         // URL synchronization (without reload)
-        const newUrl = new URL(window.location);
-        if (queryText) {
-            newUrl.searchParams.set('q', queryText);
-        } else {
-            newUrl.searchParams.delete('q');
-        }
-        
-        if (currentCategory) {
-            newUrl.searchParams.set('category', currentCategory);
-        } else {
-            newUrl.searchParams.delete('category');
-        }
-        
-        window.history.replaceState({}, '', newUrl);
+        try {
+            if (typeof window !== 'undefined' && window.history && typeof window.history.replaceState === 'function' && window.location && window.location.href) {
+                const newUrl = new URL(window.location.href);
+                if (queryText) {
+                    newUrl.searchParams.set('q', queryText);
+                } else {
+                    newUrl.searchParams.delete('q');
+                }
+                if (hasCustomLoc) {
+                    newUrl.searchParams.set('loc', locText);
+                } else {
+                    newUrl.searchParams.delete('loc');
+                }
+                if (currentCategory) {
+                    newUrl.searchParams.set('category', currentCategory);
+                } else {
+                    newUrl.searchParams.delete('category');
+                }
+                window.history.replaceState({}, '', newUrl);
+            }
+        } catch (_) {}
     }
 
     function clearAllFilters() {
         currentLimit = PAGE_SIZE;
         if (debounceTimer) clearTimeout(debounceTimer);
+        if (locDebounceTimer) clearTimeout(locDebounceTimer);
         if (searchInput) searchInput.value = '';
         if (locationInput) locationInput.value = 'Malang';
         if (typeof setSelectedLocation === 'function') {
@@ -3939,7 +4085,7 @@ function initExploreFilters() {
         performCanonicalFilters();
     }
 
-    // Attach interaction listeners
+    // Attach interaction listeners (guarded against duplicate binding)
     if (btnFilterOpenNow && !btnFilterOpenNow.dataset.openNowBound) {
         btnFilterOpenNow.dataset.openNowBound = 'true';
         btnFilterOpenNow.addEventListener('click', (e) => {
@@ -3956,7 +4102,8 @@ function initExploreFilters() {
         });
     }
 
-    if (searchInput) {
+    if (searchInput && !searchInput.dataset.searchInputBound) {
+        searchInput.dataset.searchInputBound = 'true';
         searchInput.addEventListener('input', () => {
             if (debounceTimer) clearTimeout(debounceTimer);
             debounceTimer = setTimeout(() => {
@@ -3964,25 +4111,36 @@ function initExploreFilters() {
             }, 250);
         });
 
-        const form = searchInput.closest('form');
-        if (form) {
+        const form = typeof searchInput.closest === 'function' ? searchInput.closest('form') : null;
+        if (form && !form.dataset.searchFormBound) {
+            form.dataset.searchFormBound = 'true';
             form.addEventListener('submit', (e) => {
                 e.preventDefault();
                 if (debounceTimer) clearTimeout(debounceTimer);
+                if (locDebounceTimer) clearTimeout(locDebounceTimer);
                 performCanonicalFilters();
             });
         }
     }
 
-    if (locationInput) {
+    if (locationInput && !locationInput.dataset.locationBound) {
+        locationInput.dataset.locationBound = 'true';
         locationInput.addEventListener('change', () => {
+            if (locDebounceTimer) clearTimeout(locDebounceTimer);
             performCanonicalFilters();
+        });
+        locationInput.addEventListener('input', () => {
+            if (locDebounceTimer) clearTimeout(locDebounceTimer);
+            locDebounceTimer = setTimeout(() => {
+                performCanonicalFilters();
+            }, 250);
         });
     }
 
     const nativeControls = [filterCatSelect, filterCuiSelect, filterDistSelect, filterRatSelect, sortSelect];
     nativeControls.forEach(control => {
-        if (control) {
+        if (control && !control.dataset.filterControlBound) {
+            control.dataset.filterControlBound = 'true';
             control.addEventListener('change', () => {
                 performCanonicalFilters();
             });
@@ -3990,9 +4148,11 @@ function initExploreFilters() {
     });
 
     categoryBadges.forEach(badge => {
-        if (badge.tagName.toLowerCase() === 'a' && badge.getAttribute('href') !== '#') {
+        if (badge.tagName && badge.tagName.toLowerCase() === 'a' && badge.getAttribute('href') !== '#') {
             return;
         }
+        if (badge.dataset && badge.dataset.catBadgeBound) return;
+        if (badge.dataset) badge.dataset.catBadgeBound = 'true';
 
         badge.addEventListener('click', (e) => {
             e.preventDefault();
@@ -4007,14 +4167,16 @@ function initExploreFilters() {
         });
     });
 
-    if (btnResetFilters) {
+    if (btnResetFilters && !btnResetFilters.dataset.resetBound) {
+        btnResetFilters.dataset.resetBound = 'true';
         btnResetFilters.addEventListener('click', (e) => {
             e.preventDefault();
             clearAllFilters();
         });
     }
 
-    if (btnClearFilters) {
+    if (btnClearFilters && !btnClearFilters.dataset.clearBound) {
+        btnClearFilters.dataset.clearBound = 'true';
         btnClearFilters.addEventListener('click', (e) => {
             e.preventDefault();
             clearAllFilters();
@@ -4022,13 +4184,13 @@ function initExploreFilters() {
     }
 
     if (currentCategory) updateCategoryUI();
+    // 1. Synchronous initial render from currently available catalog without network blocking
     performCanonicalFilters();
 
     // ==========================================
-    // Week 4 REST API Integration (fetch + async/await + Loading/Success/Empty/Error States)
+    // Week 4 REST API & M3.3C2 Catalog Store Lifecycle Status Integration
     // ==========================================
     const resultsSection = $('.restaurant-results', mainContent);
-    const resultsHeader = resultsSection ? resultsSection.querySelector('.section-header') : null;
 
     if (resultsSection && restaurantGrid) {
         let apiBar = document.getElementById('api-status-bar');
@@ -4054,160 +4216,193 @@ function initExploreFilters() {
             restaurantGrid.parentNode.appendChild(apiBar);
         }
 
-        let apiLoadingEl = document.getElementById('api-loading-state');
-        if (!apiLoadingEl) {
-            apiLoadingEl = document.createElement('div');
-            apiLoadingEl.id = 'api-loading-state';
-            apiLoadingEl.className = 'hidden py-6 px-4 mb-4 bg-white rounded-xl border border-dark/10 text-center flex-col items-center justify-center gap-1.5';
-            apiLoadingEl.style.display = 'none';
-            apiLoadingEl.setAttribute('role', 'status');
-            apiLoadingEl.setAttribute('aria-live', 'polite');
-            apiLoadingEl.innerHTML = `
+        let createdLoadingEl = document.getElementById('api-loading-state');
+        if (!createdLoadingEl) {
+            createdLoadingEl = document.createElement('div');
+            createdLoadingEl.id = 'api-loading-state';
+            createdLoadingEl.className = 'hidden py-6 px-4 mb-4 bg-white rounded-xl border border-dark/10 text-center flex-col items-center justify-center gap-1.5';
+            createdLoadingEl.style.display = 'none';
+            createdLoadingEl.setAttribute('role', 'status');
+            createdLoadingEl.setAttribute('aria-live', 'polite');
+            createdLoadingEl.innerHTML = `
                 <p class="text-xs font-medium text-dark m-0">Loading restaurants&hellip;</p>
             `;
-            restaurantGrid.parentNode.insertBefore(apiLoadingEl, restaurantGrid);
+            restaurantGrid.parentNode.insertBefore(createdLoadingEl, restaurantGrid);
         }
 
-        let apiErrorEl = document.getElementById('api-error-state');
-        if (!apiErrorEl) {
-            apiErrorEl = document.createElement('div');
-            apiErrorEl.id = 'api-error-state';
-            apiErrorEl.className = 'hidden auth-status-banner mb-4 flex-col sm:flex-row items-start sm:items-center justify-between gap-3';
-            apiErrorEl.style.display = 'none';
-            apiErrorEl.setAttribute('role', 'alert');
-            apiErrorEl.innerHTML = `
+        let createdErrorEl = document.getElementById('api-error-state');
+        if (!createdErrorEl) {
+            createdErrorEl = document.createElement('div');
+            createdErrorEl.id = 'api-error-state';
+            createdErrorEl.className = 'hidden auth-status-banner mb-4 flex-col sm:flex-row items-start sm:items-center justify-between gap-3';
+            createdErrorEl.style.display = 'none';
+            createdErrorEl.setAttribute('role', 'alert');
+            createdErrorEl.innerHTML = `
                 <div>
                     <div class="font-semibold text-terracotta text-xs mb-0.5">API Request Failed</div>
                     <p id="api-error-message" class="text-xs text-dark/75 m-0">Unable to fetch live restaurant data. Showing local catalog as fallback.</p>
                 </div>
                 <button type="button" id="btn-api-retry" class="btn btn-primary py-1.5 px-3.5 text-xs shrink-0">Retry</button>
             `;
-            restaurantGrid.parentNode.insertBefore(apiErrorEl, restaurantGrid);
+            restaurantGrid.parentNode.insertBefore(createdErrorEl, restaurantGrid);
         }
+    }
 
-        const statusBadge = document.getElementById('api-status-badge');
-        const btnRefresh = document.getElementById('btn-api-refresh');
-        const btnSimError = document.getElementById('btn-api-simulate-error');
-        const btnRetry = document.getElementById('btn-api-retry');
-        const errorMsgEl = document.getElementById('api-error-message');
+    let lastHandledCatalogVersion = -1;
+    let lastHandledCatalogStatus = null;
+    let lastHandledReadyToken = null;
+    let simulatedErrorActive = false;
 
-        async function executeExploreApiFetch({ simulateError = false, showLoadingUi = true } = {}) {
-            if (showLoadingUi && apiLoadingEl) {
+    const statusBadge = document.getElementById('api-status-badge');
+    const apiLoadingEl = document.getElementById('api-loading-state');
+    const apiErrorEl = document.getElementById('api-error-state');
+    const errorMsgEl = document.getElementById('api-error-message');
+
+    function syncExploreApiStatusUi(mode, loadedCount = 0, errDetail = '') {
+        if (apiLoadingEl) {
+            if (mode === 'loading') {
                 apiLoadingEl.classList.remove('hidden');
                 apiLoadingEl.style.display = 'flex';
+            } else {
+                apiLoadingEl.classList.add('hidden');
+                apiLoadingEl.style.display = 'none';
             }
-            if (apiErrorEl) {
+        }
+        if (apiErrorEl) {
+            if (mode === 'error') {
+                apiErrorEl.classList.remove('hidden');
+                apiErrorEl.style.display = 'flex';
+            } else {
                 apiErrorEl.classList.add('hidden');
                 apiErrorEl.style.display = 'none';
             }
+        }
+        if (mode === 'error' && errorMsgEl) {
+            const detail = errDetail && typeof errDetail === 'string' ? errDetail : 'Unable to fetch live restaurant data.';
+            errorMsgEl.textContent = `${detail} Showing local fallback catalog.`;
+        }
+        if (statusBadge) {
+            if (mode === 'loading') {
+                statusBadge.className = 'inline-flex items-center gap-1.5 font-medium text-dark/60';
+                statusBadge.innerHTML = '<span>Syncing catalog&hellip;</span>';
+            } else if (mode === 'error') {
+                statusBadge.className = 'inline-flex items-center gap-1.5 font-medium text-terracotta';
+                statusBadge.innerHTML = '<span class="w-1.5 h-1.5 rounded-full bg-terracotta" aria-hidden="true"></span> <span>API Fallback Active</span>';
+            } else {
+                statusBadge.className = 'inline-flex items-center gap-1.5 font-medium text-dark/60';
+                statusBadge.innerHTML = `<span class="w-1.5 h-1.5 rounded-full bg-[#6F8064]" aria-hidden="true"></span> <span>API Connected (${loadedCount} loaded)</span>`;
+            }
+        }
+    }
+
+    activeExploreRefreshHandler = ({ force = false, preservePageLimit = true } = {}) => {
+        const status = getCatalogStatus();
+        const ver = getCatalogVersion();
+        const readyToken = getCatalogReady();
+
+        if (!force && !simulatedErrorActive && lastHandledReadyToken === readyToken && lastHandledCatalogVersion === ver && lastHandledCatalogStatus === status) {
+            return;
+        }
+        lastHandledReadyToken = readyToken;
+        lastHandledCatalogVersion = ver;
+        lastHandledCatalogStatus = status;
+
+        const catalogList = typeof deduplicateRestaurantsById === 'function'
+            ? deduplicateRestaurantsById(getRestaurants())
+            : getRestaurants();
+
+        if (status === 'ready') {
+            simulatedErrorActive = false;
+            syncExploreCardsWithCatalog();
+            performCanonicalFilters(preservePageLimit);
+            syncExploreApiStatusUi('ready', catalogList.length);
+        } else if (status === 'error') {
+            performCanonicalFilters(preservePageLimit);
+            syncExploreApiStatusUi('error', catalogList.length, getCatalogError() || 'Unable to fetch live restaurant data.');
+        } else if (status === 'loading') {
             if (statusBadge) {
                 statusBadge.className = 'inline-flex items-center gap-1.5 font-medium text-dark/60';
-                statusBadge.innerHTML = '<span>Fetching API&hellip;</span>';
+                statusBadge.innerHTML = '<span>Syncing catalog&hellip;</span>';
             }
+        }
+    };
 
-            const params = new URLSearchParams();
-            const qVal = searchInput ? searchInput.value.trim() : '';
-            if (qVal) params.set('q', qVal);
-            if (currentCategory) params.set('category', currentCategory);
-            if (filterCatSelect && filterCatSelect.value && filterCatSelect.value !== 'Category') {
-                params.set('category', filterCatSelect.value.trim());
-            }
-            if (filterCuiSelect && filterCuiSelect.value && filterCuiSelect.value !== 'Cuisine') {
-                params.set('cuisine', filterCuiSelect.value.trim());
-            }
-            if (filterDistSelect && filterDistSelect.value && filterDistSelect.value !== 'Distance') {
-                const m = filterDistSelect.value.match(/[\d.]+/);
-                if (m) params.set('distance', m[0]);
-            }
-            if (filterRatSelect && filterRatSelect.value && filterRatSelect.value !== 'Rating') {
-                const m = filterRatSelect.value.match(/[\d.]+/);
-                if (m) params.set('rating', m[0]);
-            }
-            if (btnFilterOpenNow && btnFilterOpenNow.classList.contains('is-active')) {
-                params.set('open_now', '1');
-            }
-            if (sortSelect && sortSelect.value) {
-                params.set('sort', sortSelect.value);
-            }
-            if (simulateError) {
-                params.set('simulate_error', '1');
-            }
-
-            const qs = params.toString();
-            const endpoint = getAssetPath('api/restaurants.php') + (qs ? '?' + qs : '');
-
+    async function refreshExploreCatalogFromStore({ simulateError = false, showLoadingUi = true } = {}) {
+        if (simulateError) {
+            simulatedErrorActive = true;
+            if (showLoadingUi) syncExploreApiStatusUi('loading');
             try {
-                let response = await fetch(endpoint);
-                // If static HTML server does not execute PHP and simulateError is false, fall back to static JSON endpoint
-                if (!simulateError && response.status === 404) {
-                    response = await fetch(getAssetPath('api/restaurants.json'));
+                const primarySimUrl = resolveCatalogApiUrl() + '?simulate_error=1';
+                let response = typeof fetch === 'function' ? await fetch(primarySimUrl) : null;
+                if (!response || response.status === 404) {
+                    response = typeof fetch === 'function' ? await fetch(getAssetPath('api/restaurants.php') + '?simulate_error=1') : null;
                 }
-
-                if (!response.ok) {
-                    let errDetail = `HTTP ${response.status}`;
+                let errDetail = response ? `HTTP ${response.status}` : 'Network error while contacting REST API.';
+                if (response) {
                     try {
                         const errJson = await response.json();
                         if (errJson && errJson.message) errDetail = errJson.message;
                     } catch (_) {}
-                    throw new Error(errDetail);
                 }
-
-                const payload = await response.json();
-                const apiRestaurants = Array.isArray(payload.data) ? payload.data : [];
-
-                if (apiLoadingEl) {
-                    apiLoadingEl.classList.add('hidden');
-                    apiLoadingEl.style.display = 'none';
-                }
-
-                // Render JSON array into DOM if no active filter is hiding cards, or sync with filter engine
-                if (cardMap.size === 0 && apiRestaurants.length > 0) {
-                    renderRestaurantCards(apiRestaurants, restaurantGrid);
-                    indexCanonicalCards();
-                    initFavorites(restaurantGrid);
-                }
-                performCanonicalFilters();
-
-                if (statusBadge) {
-                    statusBadge.className = 'inline-flex items-center gap-1.5 font-medium text-dark/60';
-                    statusBadge.innerHTML = `<span class="w-1.5 h-1.5 rounded-full bg-[#6F8064]" aria-hidden="true"></span> <span>API Connected (${apiRestaurants.length} loaded)</span>`;
-                }
+                throw new Error(errDetail);
             } catch (err) {
-                if (apiLoadingEl) {
-                    apiLoadingEl.classList.add('hidden');
-                    apiLoadingEl.style.display = 'none';
-                }
-                if (apiErrorEl) {
-                    apiErrorEl.classList.remove('hidden');
-                    apiErrorEl.style.display = 'flex';
-                }
-                if (errorMsgEl) {
-                    errorMsgEl.textContent = (err && err.message ? err.message : 'Network error while contacting REST API.') + ' Showing local fallback catalog.';
-                }
-                if (statusBadge) {
-                    statusBadge.className = 'inline-flex items-center gap-1.5 font-medium text-terracotta';
-                    statusBadge.innerHTML = '<span class="w-1.5 h-1.5 rounded-full bg-terracotta" aria-hidden="true"></span> <span>API Fallback Active</span>';
-                }
-                // Progressive enhancement: ensure local cards remain visible and usable
-                performCanonicalFilters();
+                performCanonicalFilters(true);
+                syncExploreApiStatusUi('error', getRestaurants().length, err && err.message ? err.message : 'Network error while contacting REST API.');
+                return;
             }
         }
 
-        if (btnRefresh && !btnRefresh.dataset.apiBound) {
-            btnRefresh.dataset.apiBound = 'true';
-            btnRefresh.addEventListener('click', () => executeExploreApiFetch({ simulateError: false, showLoadingUi: true }));
-        }
-        if (btnSimError && !btnSimError.dataset.apiBound) {
-            btnSimError.dataset.apiBound = 'true';
-            btnSimError.addEventListener('click', () => executeExploreApiFetch({ simulateError: true, showLoadingUi: true }));
-        }
-        if (btnRetry && !btnRetry.dataset.apiBound) {
-            btnRetry.dataset.apiBound = 'true';
-            btnRetry.addEventListener('click', () => executeExploreApiFetch({ simulateError: false, showLoadingUi: true }));
-        }
+        simulatedErrorActive = false;
+        if (showLoadingUi) syncExploreApiStatusUi('loading');
+        await hydrateRestaurantCatalog({ force: true });
+        activeExploreRefreshHandler({ force: true, preservePageLimit: true });
+    }
 
-        const urlSimulatedError = new URLSearchParams(window.location.search).get('api_error') === '1';
-        executeExploreApiFetch({ simulateError: urlSimulatedError, showLoadingUi: false });
+    const btnRefresh = document.getElementById('btn-api-refresh');
+    const btnSimError = document.getElementById('btn-api-simulate-error');
+    const btnRetry = document.getElementById('btn-api-retry');
+
+    if (btnRefresh && !btnRefresh.dataset.apiBound) {
+        btnRefresh.dataset.apiBound = 'true';
+        btnRefresh.addEventListener('click', () => refreshExploreCatalogFromStore({ simulateError: false, showLoadingUi: true }));
+    }
+    if (btnSimError && !btnSimError.dataset.apiBound) {
+        btnSimError.dataset.apiBound = 'true';
+        btnSimError.addEventListener('click', () => refreshExploreCatalogFromStore({ simulateError: true, showLoadingUi: true }));
+    }
+    if (btnRetry && !btnRetry.dataset.apiBound) {
+        btnRetry.dataset.apiBound = 'true';
+        btnRetry.addEventListener('click', () => refreshExploreCatalogFromStore({ simulateError: false, showLoadingUi: true }));
+    }
+
+    const urlSimulatedError = urlParams.get('api_error') === '1';
+    if (urlSimulatedError) {
+        refreshExploreCatalogFromStore({ simulateError: true, showLoadingUi: false });
+    } else {
+        const currentStatus = getCatalogStatus();
+        if (currentStatus === 'ready' || currentStatus === 'error') {
+            activeExploreRefreshHandler({ force: false, preservePageLimit: true });
+        } else if (currentStatus === 'loading') {
+            activeExploreRefreshHandler({ force: false, preservePageLimit: true });
+            const readyPromise = getCatalogReady();
+            if (readyPromise && typeof readyPromise.then === 'function') {
+                readyPromise.then(() => {
+                    if (!simulatedErrorActive) {
+                        activeExploreRefreshHandler({ force: false, preservePageLimit: true });
+                    }
+                });
+            }
+        } else {
+            // Standalone initExploreFilters() invocation when catalog is still 'initial'
+            const hydratePromise = hydrateRestaurantCatalog();
+            if (hydratePromise && typeof hydratePromise.then === 'function') {
+                hydratePromise.then(() => {
+                    if (!simulatedErrorActive) {
+                        activeExploreRefreshHandler({ force: false, preservePageLimit: true });
+                    }
+                });
+            }
+        }
     }
 }
 
@@ -7322,20 +7517,14 @@ function buildMultiMarkerMap(containerId, inspectorId, isHome = false) {
         }
     }
 
-    function refreshCatalog(categoryOverride = undefined) {
-        if (typeof categoryOverride === 'string') {
-            activeCategoryFilter = categoryOverride || 'all';
-        }
-        const valid = getMapSourceRestaurants();
-        const subset = activeCategoryFilter === 'all'
-            ? valid
-            : valid.filter(r => (r.category || '').toLowerCase() === activeCategoryFilter.toLowerCase());
-
-        const preserved = currentSelectedId ? subset.find(r => r.id === currentSelectedId) : null;
-        const nextSelected = preserved || subset[0] || null;
+    function syncFilteredRestaurants(list) {
+        const candidates = Array.isArray(list) ? list : [];
+        const valid = candidates.filter(r => isValidRestaurantCoordinate(r.latitude, r.longitude));
+        const preserved = currentSelectedId ? valid.find(r => r.id === currentSelectedId) : null;
+        const nextSelected = preserved || valid[0] || null;
         currentSelectedId = nextSelected ? nextSelected.id : null;
 
-        renderMarkers(subset);
+        renderMarkers(valid);
 
         if (nextSelected) {
             markersById.forEach((entry, id) => {
@@ -7344,13 +7533,21 @@ function buildMultiMarkerMap(containerId, inspectorId, isHome = false) {
             updateSelectedInspector(inspectorEl, nextSelected, isHome);
         }
         syncCardHighlights(currentSelectedId, false);
-        return subset.length;
+        return valid.length;
     }
 
-    renderMarkers(restaurants);
-    if (restaurants.length > 0) {
-        updateSelectedInspector(inspectorEl, restaurants[0], isHome);
+    function refreshCatalog(categoryOverride = undefined) {
+        if (typeof categoryOverride === 'string') {
+            activeCategoryFilter = categoryOverride || 'all';
+        }
+        const valid = getMapSourceRestaurants();
+        const subset = activeCategoryFilter === 'all'
+            ? valid
+            : valid.filter(r => (r.category || '').toLowerCase() === activeCategoryFilter.toLowerCase());
+        return syncFilteredRestaurants(subset);
     }
+
+    syncFilteredRestaurants(restaurants);
 
     setTimeout(() => {
         try { map.invalidateSize(); } catch (_) {}
@@ -7359,6 +7556,7 @@ function buildMultiMarkerMap(containerId, inspectorId, isHome = false) {
     return {
         map,
         renderMarkers,
+        syncFilteredRestaurants,
         refreshCatalog,
         selectRestaurantOnMap,
         syncCardHighlights,
@@ -7378,6 +7576,10 @@ function buildMultiMarkerMap(containerId, inspectorId, isHome = false) {
 
 function syncExploreMapMarkers(filteredRestaurants) {
     if (!activeExploreDiscoveryMap) return;
+    if (typeof activeExploreDiscoveryMap.syncFilteredRestaurants === 'function') {
+        activeExploreDiscoveryMap.syncFilteredRestaurants(filteredRestaurants || []);
+        return;
+    }
     activeExploreDiscoveryMap.renderMarkers(filteredRestaurants || []);
     if (Array.isArray(filteredRestaurants) && filteredRestaurants.length > 0) {
         const inspectorEl = document.getElementById('selected-marker-inspector');
@@ -7389,7 +7591,8 @@ function initDiscoveryMaps() {
     if (document.getElementById('explore-discovery-map') && !activeExploreDiscoveryMap) {
         activeExploreDiscoveryMap = buildMultiMarkerMap('explore-discovery-map', 'selected-marker-inspector', false);
         const resetBtn = document.getElementById('btn-reset-map-bounds');
-        if (resetBtn && activeExploreDiscoveryMap) {
+        if (resetBtn && activeExploreDiscoveryMap && !resetBtn.dataset.boundReset) {
+            resetBtn.dataset.boundReset = 'true';
             resetBtn.addEventListener('click', () => activeExploreDiscoveryMap.fitAll());
         }
     }
@@ -7530,6 +7733,9 @@ function initBiteMap() {
         catalogPromise.then(() => {
             if (typeof refreshHomeAfterCatalogHydration === 'function') {
                 refreshHomeAfterCatalogHydration();
+            }
+            if (typeof refreshExploreAfterCatalogHydration === 'function') {
+                refreshExploreAfterCatalogHydration({ preservePageLimit: true });
             }
             if (typeof document !== 'undefined') {
                 refreshAllFavoriteButtons();
