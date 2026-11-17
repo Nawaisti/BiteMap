@@ -1082,22 +1082,265 @@ const BITEMAP_RESTAURANTS = [
     },
 ];
 
+// ==========================================
+// M3.3A: Centralized Frontend Catalog Store
+// ==========================================
+
+const DEFAULT_LARAVEL_API_BASE = '/backend/api/restaurants/';
+
+function resolveCatalogApiUrl(configuredBase = null) {
+    const raw = (configuredBase !== null && configuredBase !== undefined)
+        ? String(configuredBase).trim()
+        : (
+            (typeof window !== 'undefined' && (window.BITEMAP_API_BASE || (window.BITEMAP_CONFIG && window.BITEMAP_CONFIG.apiBase))) ||
+            DEFAULT_LARAVEL_API_BASE
+        );
+
+    const target = String(raw || DEFAULT_LARAVEL_API_BASE).trim();
+    if (
+        target.startsWith('http://') ||
+        target.startsWith('https://') ||
+        target.startsWith('//') ||
+        target.startsWith('/')
+    ) {
+        return target;
+    }
+
+    return getAssetPath(target);
+}
+
+function normalizeCatalogNumber(value) {
+    if (value === null || value === undefined) return value;
+    if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+    if (typeof value === 'string') {
+        const trimmed = value.trim();
+        if (trimmed === '') return value;
+        const parsed = Number(trimmed);
+        return Number.isFinite(parsed) ? parsed : value;
+    }
+    return value;
+}
+
+function normalizeCatalogRestaurant(raw) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+
+    const rawId = typeof raw.id === 'string' && raw.id.trim()
+        ? raw.id.trim()
+        : (typeof raw.slug === 'string' && raw.slug.trim() ? raw.slug.trim() : '');
+    const rawName = typeof raw.name === 'string' ? raw.name.trim() : '';
+
+    if (!rawId || !rawName) return null;
+
+    const normalized = {
+        ...raw,
+        id: rawId,
+        name: rawName,
+    };
+
+    if (raw.slug !== undefined && raw.slug !== null) {
+        normalized.slug = String(raw.slug).trim();
+    }
+    if (raw.db_id !== undefined && raw.db_id !== null) {
+        const parsedDbId = Number(raw.db_id);
+        if (Number.isFinite(parsedDbId)) normalized.db_id = parsedDbId;
+    }
+    if ('latitude' in raw) normalized.latitude = normalizeCatalogNumber(raw.latitude);
+    if ('longitude' in raw) normalized.longitude = normalizeCatalogNumber(raw.longitude);
+    if ('rating' in raw) normalized.rating = normalizeCatalogNumber(raw.rating);
+    if ('distance' in raw) normalized.distance = normalizeCatalogNumber(raw.distance);
+    if ('reservation_enabled' in raw && typeof raw.reservation_enabled !== 'boolean') {
+        if (raw.reservation_enabled === 1 || raw.reservation_enabled === '1' || raw.reservation_enabled === 'true') {
+            normalized.reservation_enabled = true;
+        } else if (raw.reservation_enabled === 0 || raw.reservation_enabled === '0' || raw.reservation_enabled === 'false') {
+            normalized.reservation_enabled = false;
+        }
+    }
+    if (Array.isArray(raw.gallery)) {
+        normalized.gallery = raw.gallery.map(item => (item && typeof item === 'object' ? { ...item } : item));
+    }
+    if (Array.isArray(raw.menu)) {
+        normalized.menu = raw.menu.map(cat => (
+            cat && typeof cat === 'object'
+                ? {
+                    ...cat,
+                    items: Array.isArray(cat.items)
+                        ? cat.items.map(it => (it && typeof it === 'object' ? { ...it } : it))
+                        : cat.items
+                }
+                : cat
+        ));
+    }
+    if (raw.hours && typeof raw.hours === 'object') {
+        normalized.hours = Array.isArray(raw.hours) ? [...raw.hours] : { ...raw.hours };
+    }
+    if (Array.isArray(raw.external_links)) {
+        normalized.external_links = raw.external_links.map(link => (link && typeof link === 'object' ? { ...link } : link));
+    }
+
+    return normalized;
+}
+
+function parseValidatedCatalogPayload(payload) {
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+        return null;
+    }
+    if (payload.status !== 'success') {
+        return null;
+    }
+    if (!Array.isArray(payload.data) || payload.data.length === 0) {
+        return null;
+    }
+
+    const normalized = [];
+    for (let i = 0; i < payload.data.length; i++) {
+        const item = normalizeCatalogRestaurant(payload.data[i]);
+        if (!item) {
+            return null;
+        }
+        normalized.push(item);
+    }
+
+    return normalized;
+}
+
+let ACTIVE_RESTAURANTS = BITEMAP_RESTAURANTS.map(r => normalizeCatalogRestaurant(r)).filter(Boolean);
+let CATALOG_STATUS = 'initial';
+let CATALOG_SOURCE = 'static-fallback';
+let CATALOG_ERROR = null;
+let CATALOG_HAS_REMOTE = false;
+let CATALOG_READY = Promise.resolve([...ACTIVE_RESTAURANTS]);
+let activeCatalogHydrationPromise = null;
+
 /**
- * Returns a shallow copy of the canonical restaurant dataset.
- * Does not mutate the source array.
- * Does not fetch anything.
+ * Hydrates the shared in-memory restaurant catalog once (with deduplicated in-flight promise)
+ * using Laravel API first, then legacy PHP API, static JSON, and static canonical fallback.
  */
-function getRestaurants() {
-    return [...BITEMAP_RESTAURANTS];
+function hydrateRestaurantCatalog(options = {}) {
+    const force = Boolean(options && options.force);
+
+    if (activeCatalogHydrationPromise) {
+        return activeCatalogHydrationPromise;
+    }
+
+    if (!force && CATALOG_STATUS === 'ready' && CATALOG_HAS_REMOTE) {
+        return CATALOG_READY;
+    }
+
+    CATALOG_STATUS = 'loading';
+    CATALOG_ERROR = null;
+
+    const run = (async () => {
+        try {
+            if (typeof fetch !== 'function') {
+                CATALOG_STATUS = 'error';
+                if (!CATALOG_HAS_REMOTE) {
+                    CATALOG_SOURCE = 'static-fallback';
+                }
+                CATALOG_ERROR = 'Fetch API is unavailable; retaining active fallback catalog.';
+                return getRestaurants();
+            }
+
+            const candidates = [
+                { source: 'laravel', url: resolveCatalogApiUrl() },
+                { source: 'legacy-api', url: getAssetPath('api/restaurants.php') },
+                { source: 'legacy-json', url: getAssetPath('api/restaurants.json') },
+            ];
+
+            const errors = [];
+
+            for (let i = 0; i < candidates.length; i++) {
+                if (options && options.signal && options.signal.aborted) {
+                    errors.push('Catalog hydration aborted.');
+                    break;
+                }
+                const candidate = candidates[i];
+                try {
+                    const fetchInit = {};
+                    if (options && options.signal) {
+                        fetchInit.signal = options.signal;
+                    }
+                    const response = await fetch(candidate.url, fetchInit);
+                    if (!response || !response.ok) {
+                        errors.push(`${candidate.source}: HTTP ${response ? response.status : 'unknown'}`);
+                        continue;
+                    }
+
+                    const payload = await response.json();
+                    const normalized = parseValidatedCatalogPayload(payload);
+                    if (!normalized) {
+                        errors.push(`${candidate.source}: Invalid or empty catalog payload`);
+                        continue;
+                    }
+
+                    ACTIVE_RESTAURANTS = normalized;
+                    CATALOG_SOURCE = candidate.source;
+                    CATALOG_STATUS = 'ready';
+                    CATALOG_ERROR = null;
+                    CATALOG_HAS_REMOTE = true;
+                    return getRestaurants();
+                } catch (err) {
+                    errors.push(`${candidate.source}: ${(err && err.message) ? err.message : 'Request failed'}`);
+                    if (options && options.signal && options.signal.aborted) {
+                        break;
+                    }
+                }
+            }
+
+            CATALOG_STATUS = 'error';
+            if (!CATALOG_HAS_REMOTE) {
+                CATALOG_SOURCE = 'static-fallback';
+            }
+            CATALOG_ERROR = errors.join(' | ') || 'All remote catalog endpoints failed.';
+            if (typeof console !== 'undefined' && typeof console.warn === 'function') {
+                console.warn('BiteMap catalog hydration retained fallback catalog:', CATALOG_ERROR);
+            }
+            return getRestaurants();
+        } finally {
+            if (activeCatalogHydrationPromise === run) {
+                activeCatalogHydrationPromise = null;
+            }
+        }
+    })();
+
+    activeCatalogHydrationPromise = run;
+    CATALOG_READY = run;
+
+    return run;
+}
+
+function getCatalogStatus() {
+    return CATALOG_STATUS;
+}
+
+function getCatalogSource() {
+    return CATALOG_SOURCE;
+}
+
+function getCatalogError() {
+    return CATALOG_ERROR;
+}
+
+function getCatalogReady() {
+    return CATALOG_READY;
 }
 
 /**
- * Finds a single restaurant by its stable local ID.
+ * Returns a shallow copy of the active restaurant dataset.
+ * Does not mutate BITEMAP_RESTAURANTS or internal store state.
+ */
+function getRestaurants() {
+    return [...ACTIVE_RESTAURANTS];
+}
+
+/**
+ * Finds a single restaurant by its canonical slug ID (or slug property).
  * Returns the restaurant object, or null if not found.
  */
 function getRestaurantById(id) {
-    if (!id) return null;
-    return BITEMAP_RESTAURANTS.find(r => r.id === id) || null;
+    if (!id || typeof id !== 'string') return null;
+    const target = id.trim();
+    if (!target) return null;
+    return ACTIVE_RESTAURANTS.find(r => r.id === target || (r.slug && r.slug === target)) || null;
 }
 
 /**
@@ -2727,6 +2970,12 @@ if (typeof window !== 'undefined') {
         fetchGeoapifyPlacesSearch,
         getRestaurants,
         getRestaurantById,
+        hydrateRestaurantCatalog,
+        getCatalogStatus,
+        getCatalogSource,
+        getCatalogError,
+        getCatalogReady,
+        resolveCatalogApiUrl,
         isFavorite,
         toggleFavorite,
         getFavoriteRestaurants,
@@ -7008,6 +7257,7 @@ function initCulinaryQuestSystem() {
 // ==========================================
 
 function initBiteMap() {
+    hydrateRestaurantCatalog();
     initHeroSearch();
     // Render dynamic cards on explore page only if not already server-rendered by PHP
     const exploreSearch = $('#explore-search');
