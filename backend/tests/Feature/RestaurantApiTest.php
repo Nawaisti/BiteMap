@@ -21,38 +21,120 @@ class RestaurantApiTest extends TestCase
             ->assertJsonPath('count', 3)
             ->assertJsonPath('data.0.id', 'okiru-ramen')
             ->assertJsonPath('data.1.id', 'dialogi-signature-malang')
-            ->assertJsonPath('data.2.id', 'burger-king-ijen-besar-malang');
+            ->assertJsonPath('data.2.id', 'burger-king-ijen-besar-malang')
+            ->assertJsonMissingPath('quests');
 
-        // Filtered query & autocomplete & 503 outage test
+        // Blank ?id= falls back to collection
+        $this->getJson('/api/restaurants?id=%20')
+            ->assertStatus(200)
+            ->assertJsonPath('count', 3);
+
+        // Collection filtering, sorting, empty query & 503 outage test
         $this->getJson('/api/restaurants?q=Ramen')
             ->assertStatus(200)
             ->assertJsonPath('count', 1)
             ->assertJsonPath('data.0.name', 'Okiru Ramen');
 
-        $this->getJson('/api/restaurants?autocomplete=Bandung')
+        $this->getJson('/api/restaurants?category=Fast+Food')
             ->assertStatus(200)
-            ->assertJsonPath('status', 'success')
-            ->assertJsonPath('count', 1);
+            ->assertJsonPath('count', 1)
+            ->assertJsonPath('data.0.id', 'burger-king-ijen-besar-malang');
+
+        $this->getJson('/api/restaurants?rating=4.7&sort=Rating')
+            ->assertStatus(200)
+            ->assertJsonPath('count', 2)
+            ->assertJsonPath('data.0.id', 'okiru-ramen')
+            ->assertJsonPath('data.1.id', 'dialogi-signature-malang');
+
+        $this->getJson('/api/restaurants?q=zzzzzz')
+            ->assertStatus(200)
+            ->assertJsonPath('count', 0)
+            ->assertJsonPath('data', []);
 
         $this->getJson('/api/restaurants?simulate_error=1')
             ->assertStatus(503)
             ->assertJsonPath('code', 'SERVICE_TEMPORARILY_UNAVAILABLE');
+    }
 
-        // Show by canonical slug and by numeric DB ID
-        $this->getJson('/api/restaurants/okiru-ramen')
+    public function test_api_supports_query_string_and_route_single_restaurant_lookups(): void
+    {
+        $this->seed(RestaurantSeeder::class);
+
+        $routeResponse = $this->getJson('/api/restaurants/okiru-ramen')
             ->assertStatus(200)
-            ->assertJsonPath('data.id', 'okiru-ramen');
+            ->assertJsonPath('status', 'success')
+            ->assertJsonPath('data.id', 'okiru-ramen')
+            ->assertJsonPath('data.slug', 'okiru-ramen');
+
+        $querySlugResponse = $this->getJson('/api/restaurants?id=okiru-ramen')
+            ->assertStatus(200)
+            ->assertJsonPath('status', 'success')
+            ->assertJsonPath('data.id', 'okiru-ramen')
+            ->assertJsonPath('data.slug', 'okiru-ramen');
+
+        $this->assertSame($routeResponse->json('data'), $querySlugResponse->json('data'));
 
         $dbId = Restaurant::findByIdentifier('okiru-ramen')->id;
         $this->getJson("/api/restaurants/{$dbId}")
             ->assertStatus(200)
             ->assertJsonPath('data.slug', 'okiru-ramen');
 
-        // Missing record returns 404
+        $this->getJson("/api/restaurants?id={$dbId}")
+            ->assertStatus(200)
+            ->assertJsonPath('status', 'success')
+            ->assertJsonPath('data.id', 'okiru-ramen')
+            ->assertJsonPath('data.db_id', $dbId);
+
+        // Unknown route & query identifiers return standardized 404 structure
         $this->getJson('/api/restaurants/non-existent-spot')
             ->assertStatus(404)
+            ->assertJsonStructure(['status', 'code', 'message', 'timestamp'])
             ->assertJsonPath('status', 'error')
             ->assertJsonPath('code', 'RESTAURANT_NOT_FOUND');
+
+        $this->getJson('/api/restaurants?id=non-existent-spot')
+            ->assertStatus(404)
+            ->assertJsonStructure(['status', 'code', 'message', 'timestamp'])
+            ->assertJsonPath('status', 'error')
+            ->assertJsonPath('code', 'RESTAURANT_NOT_FOUND');
+    }
+
+    public function test_api_autocomplete_returns_all_legacy_malang_location_fields(): void
+    {
+        $response = $this->getJson('/api/restaurants?autocomplete=Bandung');
+
+        $response->assertStatus(200)
+            ->assertJsonPath('status', 'success')
+            ->assertJsonPath('source', 'BiteMap Location Autocomplete API')
+            ->assertJsonPath('count', 1)
+            ->assertJsonStructure([
+                'status',
+                'source',
+                'count',
+                'results' => [
+                    [
+                        'id',
+                        'name',
+                        'label',
+                        'formatted',
+                        'address_line1',
+                        'address_line2',
+                        'city',
+                        'state',
+                        'postcode',
+                        'lat',
+                        'lon',
+                    ],
+                ],
+            ])
+            ->assertJsonPath('results.0.id', 'loc-bandung-street')
+            ->assertJsonPath('results.0.postcode', '65113');
+
+        // Secondary address fields (address_line1 / address_line2) are also searchable
+        $this->getJson('/api/restaurants?autocomplete=Penanggungan')
+            ->assertStatus(200)
+            ->assertJsonPath('count', 1)
+            ->assertJsonPath('results.0.id', 'loc-bandung-street');
     }
 
     public function test_api_supports_post_put_patch_delete_and_validation_status_codes(): void

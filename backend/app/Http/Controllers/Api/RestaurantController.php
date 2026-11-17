@@ -26,6 +26,17 @@ class RestaurantController extends Controller
             return $this->autocompleteResponse((string) $request->query('autocomplete', ''));
         }
 
+        // Legacy query-string single lookup (?id=<slug|numeric>)
+        $lookupId = trim((string) $request->query('id', ''));
+        if ($lookupId !== '') {
+            $restaurant = Restaurant::findByIdentifier($lookupId);
+            if ($restaurant === null) {
+                return self::notFoundResponse($lookupId);
+            }
+
+            return $this->show($restaurant);
+        }
+
         $restaurants = Restaurant::filterForDiscovery($request->query());
         $data = $restaurants->map(
             static fn (Restaurant $restaurant): array => $restaurant->toLegacyApiArray()
@@ -117,17 +128,93 @@ class RestaurantController extends Controller
     {
         $query = strtolower(trim($rawQuery));
         $locations = [
-            ['id' => 'loc-malang-city', 'name' => 'Malang', 'label' => 'Malang, East Java', 'lat' => -7.9666, 'lon' => 112.6326],
-            ['id' => 'loc-soekarno-hatta', 'name' => 'Soekarno Hatta (Suhat), Malang', 'label' => 'Jl. Soekarno Hatta, Lowokwaru, Malang', 'lat' => -7.9438, 'lon' => 112.6152],
-            ['id' => 'loc-ijen', 'name' => 'Ijen Boulevard, Malang', 'label' => 'Jl. Besar Ijen, Klojen, Malang', 'lat' => -7.9698, 'lon' => 112.6253],
-            ['id' => 'loc-bandung-street', 'name' => 'Jl. Bandung, Malang', 'label' => 'Jl. Bandung, Penanggungan, Klojen, Malang', 'lat' => -7.9614, 'lon' => 112.6219],
-            ['id' => 'loc-klojen', 'name' => 'Klojen, Malang', 'label' => 'Kec. Klojen, Kota Malang, East Java', 'lat' => -7.9730, 'lon' => 112.6280],
-            ['id' => 'loc-lowokwaru', 'name' => 'Lowokwaru, Malang', 'label' => 'Kec. Lowokwaru, Kota Malang, East Java', 'lat' => -7.9450, 'lon' => 112.6150],
+            [
+                'id' => 'loc-malang-city',
+                'name' => 'Malang',
+                'label' => 'Malang, East Java',
+                'formatted' => 'Malang',
+                'address_line1' => 'Kota Malang',
+                'address_line2' => 'Jawa Timur, Indonesia',
+                'city' => 'Malang',
+                'state' => 'Jawa Timur',
+                'postcode' => '65111',
+                'lat' => -7.9666,
+                'lon' => 112.6326,
+            ],
+            [
+                'id' => 'loc-soekarno-hatta',
+                'name' => 'Soekarno Hatta (Suhat), Malang',
+                'label' => 'Jl. Soekarno Hatta, Lowokwaru, Malang',
+                'formatted' => 'Soekarno Hatta, Malang',
+                'address_line1' => 'Jl. Soekarno Hatta (Suhat)',
+                'address_line2' => 'Lowokwaru, Kota Malang, Jawa Timur 65141',
+                'city' => 'Malang',
+                'state' => 'Jawa Timur',
+                'postcode' => '65141',
+                'lat' => -7.9438,
+                'lon' => 112.6152,
+            ],
+            [
+                'id' => 'loc-ijen',
+                'name' => 'Ijen Boulevard, Malang',
+                'label' => 'Jl. Besar Ijen, Klojen, Malang',
+                'formatted' => 'Ijen, Malang',
+                'address_line1' => 'Jl. Besar Ijen',
+                'address_line2' => 'Klojen, Kota Malang, Jawa Timur 65119',
+                'city' => 'Malang',
+                'state' => 'Jawa Timur',
+                'postcode' => '65119',
+                'lat' => -7.9698,
+                'lon' => 112.6253,
+            ],
+            [
+                'id' => 'loc-bandung-street',
+                'name' => 'Jl. Bandung, Malang',
+                'label' => 'Jl. Bandung, Penanggungan, Klojen, Malang',
+                'formatted' => 'Jl. Bandung, Malang',
+                'address_line1' => 'Jl. Bandung',
+                'address_line2' => 'Klojen, Kota Malang, Jawa Timur 65113',
+                'city' => 'Malang',
+                'state' => 'Jawa Timur',
+                'postcode' => '65113',
+                'lat' => -7.9614,
+                'lon' => 112.6219,
+            ],
+            [
+                'id' => 'loc-klojen',
+                'name' => 'Klojen, Malang',
+                'label' => 'Kec. Klojen, Kota Malang, East Java',
+                'formatted' => 'Klojen, Malang',
+                'address_line1' => 'Kecamatan Klojen',
+                'address_line2' => 'Kota Malang, Jawa Timur',
+                'city' => 'Malang',
+                'state' => 'Jawa Timur',
+                'postcode' => '65111',
+                'lat' => -7.9730,
+                'lon' => 112.6280,
+            ],
+            [
+                'id' => 'loc-lowokwaru',
+                'name' => 'Lowokwaru, Malang',
+                'label' => 'Kec. Lowokwaru, Kota Malang, East Java',
+                'formatted' => 'Lowokwaru, Malang',
+                'address_line1' => 'Kecamatan Lowokwaru',
+                'address_line2' => 'Kota Malang, Jawa Timur',
+                'city' => 'Malang',
+                'state' => 'Jawa Timur',
+                'postcode' => '65141',
+                'lat' => -7.9450,
+                'lon' => 112.6150,
+            ],
         ];
 
         $matched = array_values(array_filter(
             $locations,
-            static fn (array $loc): bool => $query === '' || str_contains(strtolower($loc['name'] . ' ' . $loc['label']), $query)
+            static fn (array $loc): bool => $query === ''
+                || str_contains(
+                    strtolower($loc['name'] . ' ' . $loc['label'] . ' ' . $loc['address_line1'] . ' ' . $loc['address_line2']),
+                    $query
+                )
         ));
 
         return response()->json([
