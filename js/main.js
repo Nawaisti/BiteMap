@@ -1410,8 +1410,22 @@ const FAVORITES_STORAGE_KEY = 'bitemap_favorites';
 const BITEMAP_FAVORITES = new Set();
 
 /**
- * Safely parses raw favorites JSON string and returns an array of valid canonical restaurant IDs.
- * Filters out malformed entries, non-strings, and unknown restaurant IDs.
+ * Validates whether a candidate favorite ID is a safe, non-empty identifier string
+ * (canonical slugs, DB slugs, or geo- IDs) without requiring catalog presence yet.
+ * Rejects non-strings, whitespace-only values, XSS/path characters, and overly long strings.
+ * @param {unknown} id
+ * @returns {boolean}
+ */
+function isValidFavoriteId(id) {
+    if (typeof id !== 'string') return false;
+    const trimmed = id.trim();
+    if (trimmed.length === 0 || trimmed.length > 128) return false;
+    return /^[a-z0-9][a-z0-9_.:-]{0,127}$/i.test(trimmed);
+}
+
+/**
+ * Safely parses raw favorites JSON string and returns deduplicated, syntactically valid IDs.
+ * Does NOT prune valid IDs merely because they are absent from the initial or fallback catalog.
  * @param {string|null} raw
  * @returns {Array<string>}
  */
@@ -1420,10 +1434,16 @@ function parseFavoritesString(raw) {
     try {
         const parsed = JSON.parse(raw);
         if (!Array.isArray(parsed)) return [];
-        return parsed
-            .filter(id => typeof id === 'string' && id.trim())
-            .map(id => id.trim())
-            .filter(id => !!getRestaurantById(id));
+        const seen = new Set();
+        const validIds = [];
+        parsed.forEach(entry => {
+            if (typeof entry !== 'string') return;
+            const trimmed = entry.trim();
+            if (!isValidFavoriteId(trimmed) || seen.has(trimmed)) return;
+            seen.add(trimmed);
+            validIds.push(trimmed);
+        });
+        return validIds;
     } catch (_) {
         return [];
     }
@@ -1452,7 +1472,7 @@ function loadFavoritesFromStorage() {
 
 /**
  * Persists the current active favorite IDs to browser localStorage.
- * Saves only an array of canonical string IDs — never full objects.
+ * Saves only an array of canonical/valid string IDs — never full objects.
  */
 function saveFavoritesToStorage() {
     try {
@@ -1473,42 +1493,53 @@ loadFavoritesFromStorage();
  * @returns {boolean}
  */
 function isFavorite(restaurantId) {
-    if (!restaurantId) return false;
-    return BITEMAP_FAVORITES.has(restaurantId);
+    if (!isValidFavoriteId(restaurantId)) return false;
+    return BITEMAP_FAVORITES.has(restaurantId.trim());
 }
 
 /**
  * Toggles a restaurant in the centralized favorites set and persists changes.
+ * Preserves any other saved valid IDs (including temporarily unresolved IDs).
  * Returns the new active state (true = saved, false = removed).
  * @param {string} restaurantId
  * @returns {boolean}
  */
 function toggleFavorite(restaurantId) {
-    if (!restaurantId) return false;
+    if (!isValidFavoriteId(restaurantId)) return false;
+    const targetId = restaurantId.trim();
     let newState = false;
-    if (BITEMAP_FAVORITES.has(restaurantId)) {
-        BITEMAP_FAVORITES.delete(restaurantId);
+    if (BITEMAP_FAVORITES.has(targetId)) {
+        BITEMAP_FAVORITES.delete(targetId);
         newState = false;
     } else {
-        BITEMAP_FAVORITES.add(restaurantId);
+        BITEMAP_FAVORITES.add(targetId);
         newState = true;
     }
     saveFavoritesToStorage();
     if (newState && typeof recordQuestAction === 'function') {
-        recordQuestAction('fav:' + restaurantId, 'Saved restaurant to Favorites!');
+        recordQuestAction('fav:' + targetId, 'Saved restaurant to Favorites!');
     }
     return newState;
 }
 
 /**
- * Retrieves the canonical restaurant objects for all active favorites.
- * Filters out invalid or stale IDs safely.
+ * Retrieves the catalog restaurant objects for resolved favorites only (display-safe).
+ * Does not mutate BITEMAP_FAVORITES or remove unresolved IDs from storage.
  * @returns {Array<object>}
  */
 function getFavoriteRestaurants() {
     return [...BITEMAP_FAVORITES]
         .map(id => getRestaurantById(id))
         .filter(Boolean);
+}
+
+/**
+ * Returns saved favorite IDs that are syntactically valid but not currently present
+ * in the active catalog (e.g. before async hydration finishes or during fallback).
+ * @returns {Array<string>}
+ */
+function getUnresolvedFavoriteIds() {
+    return [...BITEMAP_FAVORITES].filter(id => !getRestaurantById(id));
 }
 
 /**
@@ -2976,9 +3007,13 @@ if (typeof window !== 'undefined') {
         getCatalogError,
         getCatalogReady,
         resolveCatalogApiUrl,
+        isValidFavoriteId,
         isFavorite,
         toggleFavorite,
         getFavoriteRestaurants,
+        getUnresolvedFavoriteIds,
+        loadFavoritesFromStorage,
+        saveFavoritesToStorage,
         BITEMAP_RESTAURANTS,
         BITEMAP_FAVORITES,
         parseFavoritesString,
@@ -3993,6 +4028,23 @@ function initExploreFilters() {
 // Favorites
 // ==========================================
 
+function resolveFavoriteButtonRestaurantId(btn) {
+    if (!btn) return null;
+    const card = typeof btn.closest === 'function' ? btn.closest('.restaurant-card') : null;
+    let restaurantId = card && card.dataset ? (card.dataset.id || card.dataset.restaurantId) : null;
+    if (!restaurantId && btn.dataset && btn.dataset.restaurantId) {
+        restaurantId = btn.dataset.restaurantId;
+    }
+    if (!restaurantId && typeof window !== 'undefined' && window.location) {
+        const params = new URLSearchParams(window.location.search);
+        const pageId = params.get('id');
+        if (pageId && getRestaurantById(pageId)) {
+            restaurantId = pageId;
+        }
+    }
+    return isValidFavoriteId(restaurantId) ? restaurantId.trim() : null;
+}
+
 function initFavorites(container = document) {
     initFavoritesCrossTabSync();
     const favButtons = $$('button[aria-label*="favorites"], [data-detail="save-btn"], .btn-favorite', container);
@@ -4003,29 +4055,17 @@ function initFavorites(container = document) {
         if (btn.dataset.favBound) return;
         btn.dataset.favBound = 'true';
 
-        // Resolve restaurant ID from card or page context
-        const card = btn.closest('.restaurant-card');
-        let restaurantId = card ? (card.dataset.id || card.dataset.restaurantId) : null;
-        if (!restaurantId && btn.dataset.restaurantId) {
-            restaurantId = btn.dataset.restaurantId;
-        }
-        if (!restaurantId) {
-            const params = new URLSearchParams(window.location.search);
-            const pageId = params.get('id');
-            if (pageId && getRestaurantById(pageId)) {
-                restaurantId = pageId;
-            }
-        }
-
         // Standardize ARIA pressed and visual state on initial bind
-        if (restaurantId) {
-            syncFavoriteButton(btn, restaurantId);
+        const initialRestaurantId = resolveFavoriteButtonRestaurantId(btn);
+        if (initialRestaurantId) {
+            syncFavoriteButton(btn, initialRestaurantId);
         }
 
         btn.addEventListener('click', (e) => {
             e.preventDefault();
             e.stopPropagation();
 
+            const restaurantId = resolveFavoriteButtonRestaurantId(btn);
             if (!restaurantId) return;
 
             const isNowActive = toggleFavorite(restaurantId);
@@ -4037,7 +4077,8 @@ function initFavorites(container = document) {
             // Sync detail page save button if present
             const detailBtn = document.querySelector('[data-detail="save-btn"]');
             if (detailBtn) {
-                const detailId = detailBtn.dataset.restaurantId || new URLSearchParams(window.location.search).get('id');
+                const detailId = (detailBtn.dataset && detailBtn.dataset.restaurantId)
+                    || new URLSearchParams(window.location.search).get('id');
                 if (detailId === restaurantId) {
                     syncFavoriteButton(detailBtn, restaurantId);
                 }
@@ -4047,6 +4088,7 @@ function initFavorites(container = document) {
             syncFavoriteButton(btn, restaurantId);
 
             // If on Dashboard favorites grid and item was removed, remove the card from DOM
+            const card = typeof btn.closest === 'function' ? btn.closest('.restaurant-card') : null;
             if (card && card.closest('[data-detail="dashboard-favorites-grid"]')) {
                 if (!isNowActive) {
                     card.remove();
@@ -4066,18 +4108,7 @@ function refreshAllFavoriteButtons(container = document) {
     if (!container || typeof container.querySelectorAll !== 'function') return;
     const favButtons = $$('button[aria-label*="favorites"], [data-detail="save-btn"], .btn-favorite', container);
     favButtons.forEach(btn => {
-        const card = btn.closest('.restaurant-card');
-        let restaurantId = card ? (card.dataset.id || card.dataset.restaurantId) : null;
-        if (!restaurantId && btn.dataset.restaurantId) {
-            restaurantId = btn.dataset.restaurantId;
-        }
-        if (!restaurantId) {
-            const params = new URLSearchParams(window.location.search);
-            const pageId = params.get('id');
-            if (pageId && getRestaurantById(pageId)) {
-                restaurantId = pageId;
-            }
-        }
+        const restaurantId = resolveFavoriteButtonRestaurantId(btn);
         if (restaurantId) {
             syncFavoriteButton(btn, restaurantId);
         }
@@ -7257,7 +7288,15 @@ function initCulinaryQuestSystem() {
 // ==========================================
 
 function initBiteMap() {
-    hydrateRestaurantCatalog();
+    const catalogPromise = hydrateRestaurantCatalog();
+    if (catalogPromise && typeof catalogPromise.then === 'function') {
+        catalogPromise.then(() => {
+            if (typeof document !== 'undefined') {
+                refreshAllFavoriteButtons();
+                renderDashboardFavoritesGrid();
+            }
+        });
+    }
     initHeroSearch();
     // Render dynamic cards on explore page only if not already server-rendered by PHP
     const exploreSearch = $('#explore-search');
