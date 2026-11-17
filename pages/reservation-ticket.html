@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <meta name="description" content="Your BiteMap reservation is confirmed. Show this ticket at the restaurant." />
+  <meta name="description" content="Client-side BiteMap reservation preview ticket for demonstration only." />
   <title>Reservation Ticket — BiteMap</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -61,17 +61,17 @@
 
         <!-- Digital Ticket Container (Preserved reusable markup for future activation) -->
         <div class="ticket-content w-full flex flex-col items-center gap-8" data-detail="ticket-content" style="display: none;" aria-hidden="true">
-          <!-- Confirmation Header -->
+          <!-- Preview Header -->
           <div class="ticket-confirmation-message text-center max-w-[600px] mx-auto">
-            <h2 id="ticket-heading" class="text-3xl sm:text-4xl font-bold tracking-tight text-green leading-tight mb-2">Reservation Confirmed</h2>
-            <p class="text-lead text-muted text-lg sm:text-xl text-dark/65">Your table is reserved. Show this ticket when you arrive.</p>
+            <h2 id="ticket-heading" class="text-3xl sm:text-4xl font-bold tracking-tight text-green leading-tight mb-2">Reservation Preview Ready</h2>
+            <p class="text-lead text-muted text-lg sm:text-xl text-dark/65">Client-side reservation preview only. No table has been booked with the restaurant.</p>
           </div>
 
           <!-- Digital Ticket -->
-          <article class="reservation-ticket w-full max-w-[480px] bg-white rounded-2xl border border-dark/15 p-6 shadow-md text-left" aria-label="Reservation ticket">
+          <article class="reservation-ticket w-full max-w-[480px] bg-white rounded-2xl border border-dark/15 p-6 shadow-md text-left" aria-label="Reservation preview ticket">
             <header class="ticket-header flex justify-between items-center mb-6">
               <span class="logo-text text-xl font-bold tracking-[0.08em] text-dark">BITEMAP</span>
-              <span class="status-confirmed text-xs sm:text-sm font-bold uppercase tracking-wider text-green" data-detail="ticket-status">Confirmed</span>
+              <span class="status-confirmed text-xs sm:text-sm font-bold uppercase tracking-wider text-green" data-detail="ticket-status">DEMO PREVIEW</span>
             </header>
 
             <div class="ticket-restaurant mb-0 flex items-center gap-4" style="margin-bottom: 0;">
@@ -104,17 +104,20 @@
 
             <div class="ticket-divider border-b-2 border-dashed border-dark/10 my-6" aria-hidden="true"></div>
 
-            <!-- QR Code Placeholder -->
-            <figure class="ticket-qr flex flex-col items-center gap-3 my-8 text-center" aria-label="Reservation check-in QR code">
-              <div class="qr-placeholder w-40 h-40 rounded-xl flex items-center justify-center font-bold text-dark/65 tracking-widest text-sm" aria-hidden="true">
-                QR CODE
+            <!-- Demo QR Preview Placeholder (Not Valid for Check-In) -->
+            <figure class="ticket-qr flex flex-col items-center gap-3 my-8 text-center" aria-label="Demo reservation QR placeholder">
+              <div class="qr-placeholder w-40 h-40 rounded-xl flex items-center justify-center p-4 font-bold text-dark/65 tracking-wider text-xs" aria-hidden="true">
+                DEMO QR PREVIEW
               </div>
+              <figcaption class="text-xs font-semibold uppercase tracking-wider text-dark/65 max-w-[320px]" data-detail="qr-demo-notice">
+                DEMO QR PREVIEW — NOT VALID FOR RESTAURANT CHECK-IN
+              </figcaption>
             </figure>
 
-            <!-- Arrival Instructions -->
+            <!-- Preview Arrival Notice -->
             <div class="arrival-instructions bg-dark/[0.04] rounded-lg p-4 text-center max-w-[480px] mx-auto mt-4">
-              <h4 class="text-small text-xs font-semibold uppercase tracking-wider text-dark mb-1" style="text-transform: uppercase; margin-bottom: var(--space-1); letter-spacing: 1px;">Arrival</h4>
-              <p class="text-small text-muted text-xs sm:text-sm text-dark/65">Show your reservation QR code to the restaurant staff when you arrive.</p>
+              <h4 class="text-small text-xs font-semibold uppercase tracking-wider text-dark mb-1" style="text-transform: uppercase; margin-bottom: var(--space-1); letter-spacing: 1px;">Preview Notice</h4>
+              <p class="text-small text-muted text-xs sm:text-sm text-dark/65">This demo code is for client-side preview only and cannot be used for restaurant check-in until server-side booking is connected.</p>
             </div>
 
             <footer class="ticket-footer text-center text-xs text-dark/65 mt-6">

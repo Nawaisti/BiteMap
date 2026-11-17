@@ -63,7 +63,7 @@
 
           <!-- Demonstration Notice Banner -->
           <aside class="auth-status-banner mb-6" role="status" aria-label="Reservation preview notice">
-            <strong class="font-semibold text-dark">Interactive Reservation Preview:</strong> Complete the steps below to test real-time summary synchronization, form validation, and digital check-in ticket generation. Server-side booking persistence is scheduled for the post-UTS database module.
+            <strong class="font-semibold text-dark">Interactive Reservation Preview:</strong> Complete the steps below to test real-time summary synchronization, form validation, and local preview ticket generation. Server-side booking persistence is scheduled for the post-UTS database module.
           </aside>
           
           <!-- Visual Stepper -->
@@ -78,7 +78,7 @@
               <span class="step-number">3</span> TABLE
             </div>
             <div class="step-item shrink-0">
-              <span class="step-number">4</span> CONFIRM
+              <span class="step-number">4</span> PREVIEW
             </div>
           </div>
 
@@ -153,8 +153,8 @@
               ></textarea>
             </div>
 
-            <p class="text-small text-muted text-sm text-dark/65 text-center mt-4">Table seating is assigned upon arrival. Confirmation generates a digital check-in ticket.</p>
-            <button type="submit" class="btn btn-primary inline-flex items-center justify-center gap-2 py-3 px-6 border-2 border-terracotta rounded-full text-sm font-semibold text-white bg-terracotta hover:bg-[#B25132] hover:border-[#B25132] focus-visible:bg-[#B25132] focus-visible:border-[#B25132] transition-colors duration-250 whitespace-nowrap cursor-pointer w-full mt-4">Confirm Reservation</button>
+            <p class="text-small text-muted text-sm text-dark/65 text-center mt-4">This client-side preview saves booking details locally in your browser to generate a demo preview ticket. No booking is sent to the restaurant.</p>
+            <button type="submit" class="btn btn-primary inline-flex items-center justify-center gap-2 py-3 px-6 border-2 border-terracotta rounded-full text-sm font-semibold text-white bg-terracotta hover:bg-[#B25132] hover:border-[#B25132] focus-visible:bg-[#B25132] focus-visible:border-[#B25132] transition-colors duration-250 whitespace-nowrap cursor-pointer w-full mt-4">Generate Reservation Preview</button>
           </form>
         </div>
 
