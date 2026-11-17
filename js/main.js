@@ -1343,10 +1343,18 @@ function getRestaurants() {
  * Returns the restaurant object, or null if not found.
  */
 function getRestaurantById(id) {
-    if (!id || typeof id !== 'string') return null;
-    const target = id.trim();
+    if (id === null || id === undefined) return null;
+    const target = typeof id === 'number'
+        ? (Number.isFinite(id) ? String(Math.trunc(id)) : '')
+        : (typeof id === 'string' ? id.trim() : '');
     if (!target) return null;
-    return ACTIVE_RESTAURANTS.find(r => r.id === target || (r.slug && r.slug === target)) || null;
+    const bySlug = ACTIVE_RESTAURANTS.find(r => r.id === target || (r.slug && r.slug === target));
+    if (bySlug) return bySlug;
+    if (/^\d+$/.test(target)) {
+        const numericTarget = Number(target);
+        return ACTIVE_RESTAURANTS.find(r => Number.isFinite(r.db_id) && r.db_id === numericTarget) || null;
+    }
+    return null;
 }
 
 /**
@@ -1378,38 +1386,158 @@ function getRestaurantHours(restaurant) {
 }
 
 /**
+ * Returns Asia/Jakarta weekday name and minutes since midnight (matching PHP backend semantics).
+ * @param {Date} [now]
+ * @returns {{ dayName: string, currentMins: number }}
+ */
+function getJakartaDateParts(now = new Date()) {
+    const safeDate = (now instanceof Date && !Number.isNaN(now.getTime())) ? now : new Date();
+    const fallbackDays = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+    if (typeof Intl !== 'undefined' && typeof Intl.DateTimeFormat === 'function') {
+        try {
+            const parts = new Intl.DateTimeFormat('en-US', {
+                timeZone: 'Asia/Jakarta',
+                weekday: 'long',
+                hour: '2-digit',
+                minute: '2-digit',
+                hourCycle: 'h23',
+            }).formatToParts(safeDate);
+            const map = {};
+            parts.forEach(p => { map[p.type] = p.value; });
+            const dayName = map.weekday || fallbackDays[safeDate.getDay()];
+            const hour = Number(map.hour);
+            const minute = Number(map.minute);
+            if (Number.isFinite(hour) && Number.isFinite(minute)) {
+                return {
+                    dayName,
+                    currentMins: ((hour % 24) * 60) + minute,
+                };
+            }
+        } catch (_) {}
+    }
+    const jakartaDate = new Date(safeDate.getTime() + (7 * 60 * 60 * 1000));
+    return {
+        dayName: fallbackDays[jakartaDate.getUTCDay()],
+        currentMins: jakartaDate.getUTCHours() * 60 + jakartaDate.getUTCMinutes(),
+    };
+}
+
+const ORDERED_WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+
+function parseHoursIntervalEntry(rawEntry) {
+    if (rawEntry === undefined || rawEntry === null) return { type: 'missing' };
+    if (typeof rawEntry !== 'string') return { type: 'invalid' };
+    const clean = rawEntry.trim();
+    if (!clean || /^(closed|tutup)$/i.test(clean)) {
+        return { type: 'closed' };
+    }
+    if (/24\s*(jam|hours?)/i.test(clean) || /00:00\s*[\u2013\u2014-]\s*24:00/.test(clean)) {
+        return { type: '24h' };
+    }
+    const timeMatch = clean.match(/(\d{1,2}):(\d{2})\s*[\u2013\u2014-]\s*(\d{1,2}):(\d{2})/);
+    if (!timeMatch) return { type: 'invalid' };
+    const openMins = parseInt(timeMatch[1], 10) * 60 + parseInt(timeMatch[2], 10);
+    const closeMins = parseInt(timeMatch[3], 10) * 60 + parseInt(timeMatch[4], 10);
+    if (openMins === 0 && closeMins === 1440) {
+        return { type: '24h' };
+    }
+    return {
+        type: 'range',
+        openMins,
+        closeMins,
+        crossesMidnight: closeMins < openMins,
+    };
+}
+
+/**
  * Computes structured today open-status metadata from verified operating hours.
- * Returns null when opening hours are absent or unparseable (never invents status).
+ * Preserves Asia/Jakarta time, 24-hour intervals, previous-day cross-midnight
+ * spillover past 00:00, Closing Soon detection (<= 30 mins), and consistent missing-day handling.
+ * Returns null when hours are absent/empty or contain unparseable non-schedule text.
  * @param {object} restaurant
  * @param {Date} [now]
- * @returns {{ isOpen: boolean, is24h: boolean, label: string }|null}
+ * @returns {{ dayName: string, isOpen: boolean, is24h: boolean, isClosingSoon: boolean, label: string, detailLabel: string, detailBadgeClass: string }|null}
  */
 function getRestaurantTodayStatus(restaurant, now = new Date()) {
     const hours = getRestaurantHours(restaurant);
     if (!hours) return null;
-    const days = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
-    const dayName = days[now.getDay()];
-    const todayHoursStr = hours[dayName];
-    if (!todayHoursStr || typeof todayHoursStr !== 'string') return null;
+    const { dayName, currentMins } = getJakartaDateParts(now);
+    const dayIdx = ORDERED_WEEKDAYS.indexOf(dayName);
+    const prevDayName = dayIdx !== -1 ? ORDERED_WEEKDAYS[(dayIdx + 6) % 7] : null;
+    const todayParsed = parseHoursIntervalEntry(hours[dayName]);
 
-    if (/24\s*(jam|hours?)/i.test(todayHoursStr) || todayHoursStr.includes('00:00 – 24:00') || todayHoursStr.includes('00:00 - 24:00')) {
-        return { isOpen: true, is24h: true, label: 'Open 24 hours' };
+    // 1. Continuous 24h schedule on today takes precedence cleanly
+    if (todayParsed.type === '24h') {
+        return {
+            dayName,
+            isOpen: true,
+            is24h: true,
+            isClosingSoon: false,
+            label: 'Open 24 hours',
+            detailLabel: 'Open 24 hours',
+            detailBadgeClass: 'badge badge-success',
+        };
     }
 
-    const timeMatch = todayHoursStr.match(/(\d{1,2}):(\d{2})\s*[–—-]\s*(\d{1,2}):(\d{2})/);
-    if (!timeMatch) return null;
+    // 2. Check previous-day cross-midnight schedule continuing past 00:00 into today
+    if (prevDayName && Object.prototype.hasOwnProperty.call(hours, prevDayName)) {
+        const prevParsed = parseHoursIntervalEntry(hours[prevDayName]);
+        if (prevParsed.type === 'range' && prevParsed.crossesMidnight && currentMins < prevParsed.closeMins) {
+            const remainingMins = prevParsed.closeMins - currentMins;
+            const isClosingSoon = remainingMins > 0 && remainingMins <= 30;
+            return {
+                dayName,
+                isOpen: true,
+                is24h: false,
+                isClosingSoon,
+                label: 'Open now',
+                detailLabel: isClosingSoon ? 'Closing soon' : 'Open now',
+                detailBadgeClass: isClosingSoon ? 'badge badge-primary' : 'badge badge-success',
+            };
+        }
+    }
 
-    const currentMins = now.getHours() * 60 + now.getMinutes();
-    const openMins = parseInt(timeMatch[1], 10) * 60 + parseInt(timeMatch[2], 10);
-    const closeMins = parseInt(timeMatch[3], 10) * 60 + parseInt(timeMatch[4], 10);
-    const isOpen = closeMins < openMins
-        ? (currentMins >= openMins || currentMins < closeMins)
+    // 3. Evaluate today's entry when not already in yesterday's spillover window
+    if (todayParsed.type === 'invalid') return null;
+
+    if (todayParsed.type === 'missing' || todayParsed.type === 'closed') {
+        return {
+            dayName,
+            isOpen: false,
+            is24h: false,
+            isClosingSoon: false,
+            label: 'Closed',
+            detailLabel: 'Closed',
+            detailBadgeClass: 'badge badge-neutral',
+        };
+    }
+
+    const { openMins, closeMins, crossesMidnight } = todayParsed;
+    const isOpen = crossesMidnight
+        ? currentMins >= openMins
         : (currentMins >= openMins && currentMins < closeMins);
 
+    let remainingMins = 0;
+    if (isOpen) {
+        remainingMins = crossesMidnight
+            ? (1440 - currentMins + closeMins)
+            : (closeMins - currentMins);
+    }
+    const isClosingSoon = isOpen && remainingMins > 0 && remainingMins <= 30;
+    const label = isOpen ? 'Open now' : 'Closed';
+    const detailLabel = isClosingSoon ? 'Closing soon' : label;
+    const detailBadgeClass = isClosingSoon
+        ? 'badge badge-primary'
+        : (isOpen ? 'badge badge-success' : 'badge badge-neutral');
+
     return {
+        dayName,
         isOpen,
         is24h: false,
-        label: isOpen ? 'Open now' : 'Closed',
+        isClosingSoon,
+        label,
+        detailLabel,
+        detailBadgeClass,
     };
 }
 
@@ -1586,7 +1714,9 @@ function syncFavoriteButton(button, restaurantOrId) {
     if (!id) return;
 
     const active = isFavorite(id);
-    const restaurantName = restaurant ? restaurant.name : 'restaurant';
+    const restaurantName = restaurant
+        ? restaurant.name
+        : (button.dataset && button.dataset.restaurantName ? button.dataset.restaurantName : 'restaurant');
     const isCardFav = button.classList.contains('btn-favorite');
 
     button.setAttribute('aria-pressed', active ? 'true' : 'false');
@@ -1641,6 +1771,59 @@ function escapeMapHtml(str) {
         .replace(/>/g, '&gt;')
         .replace(/"/g, '&quot;')
         .replace(/'/g, '&#039;');
+}
+
+/**
+ * Validates an external URL and only permits explicit http:// or https:// protocols.
+ * Rejects javascript:, data:, vbscript:, file:, protocol-relative, and control characters.
+ * @param {unknown} rawUrl
+ * @returns {string|null}
+ */
+function sanitizeSafeHttpUrl(rawUrl) {
+    if (typeof rawUrl !== 'string') return null;
+    const trimmed = rawUrl.trim();
+    if (!trimmed || /[\u0000-\u001F\u007F]/.test(trimmed)) return null;
+    if (!/^https?:\/\//i.test(trimmed)) return null;
+    try {
+        const parsed = new URL(trimmed);
+        if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+            return parsed.href;
+        }
+        return null;
+    } catch (_) {
+        return /^https?:\/\/[^\s"'<>]+$/i.test(trimmed) ? trimmed : null;
+    }
+}
+
+/**
+ * Sanitizes a phone number string for safe tel: anchor href usage.
+ * @param {unknown} rawPhone
+ * @returns {string|null}
+ */
+function sanitizeTelHref(rawPhone) {
+    if (typeof rawPhone !== 'string') return null;
+    const cleaned = rawPhone.replace(/[^0-9+\-().\s]/g, '').trim();
+    if (!/[0-9]/.test(cleaned)) return null;
+    return 'tel:' + cleaned.replace(/\s+/g, '');
+}
+
+/**
+ * Validates relative image asset paths and remote image URLs safely for src / backgroundImage.
+ * @param {unknown} rawPath
+ * @returns {string}
+ */
+function sanitizeDetailAssetUrl(rawPath) {
+    if (typeof rawPath !== 'string') return '';
+    const trimmed = rawPath.trim();
+    if (!trimmed || /[\u0000-\u001F\u007F]/.test(trimmed)) return '';
+    if (/^(javascript|vbscript|file):/i.test(trimmed) || trimmed.startsWith('//')) return '';
+    if (/^data:/i.test(trimmed) && !/^data:image\/(?:png|jpeg|jpg|gif|webp|avif);base64,/i.test(trimmed)) {
+        return '';
+    }
+    if (/^https?:\/\//i.test(trimmed)) {
+        return sanitizeSafeHttpUrl(trimmed) || '';
+    }
+    return getAssetPath(trimmed);
 }
 
 /**
@@ -3217,6 +3400,19 @@ if (typeof window !== 'undefined') {
         refreshAllFavoriteButtons,
         initFavoritesCrossTabSync,
         renderDashboardFavoritesGrid,
+        // M3.3C3: Restaurant Detail Integration & Security Helpers
+        initRestaurantDetail,
+        refreshDetailAfterCatalogHydration,
+        renderRestaurantContent,
+        renderRestaurantGallery,
+        renderRestaurantMenu,
+        renderRestaurantLocation,
+        renderRestaurantHours,
+        renderRestaurantReservationCTA,
+        showRestaurantNotFound,
+        sanitizeSafeHttpUrl,
+        sanitizeTelHref,
+        getJakartaDateParts,
         // Step C5: Place Details & External Detail Resolution
         parseOsmOpeningHours,
         normalizeGeoapifyPlaceDetails,
@@ -4420,8 +4616,9 @@ function resolveFavoriteButtonRestaurantId(btn) {
     if (!restaurantId && typeof window !== 'undefined' && window.location) {
         const params = new URLSearchParams(window.location.search);
         const pageId = params.get('id');
-        if (pageId && getRestaurantById(pageId)) {
-            restaurantId = pageId;
+        const resolvedPageRestaurant = pageId ? getRestaurantById(pageId) : null;
+        if (resolvedPageRestaurant && resolvedPageRestaurant.id) {
+            restaurantId = resolvedPageRestaurant.id;
         }
     }
     return isValidFavoriteId(restaurantId) ? restaurantId.trim() : null;
@@ -4459,8 +4656,11 @@ function initFavorites(container = document) {
             // Sync detail page save button if present
             const detailBtn = document.querySelector('[data-detail="save-btn"]');
             if (detailBtn) {
+                const rawPageId = new URLSearchParams(window.location.search).get('id');
+                const resolvedPageRest = rawPageId ? getRestaurantById(rawPageId) : null;
                 const detailId = (detailBtn.dataset && detailBtn.dataset.restaurantId)
-                    || new URLSearchParams(window.location.search).get('id');
+                    || (resolvedPageRest && resolvedPageRest.id)
+                    || rawPageId;
                 if (detailId === restaurantId) {
                     syncFavoriteButton(detailBtn, restaurantId);
                 }
@@ -4546,44 +4746,47 @@ function renderRestaurantGallery(restaurant) {
 
     if (!galleryGrid) return;
 
-    const items = (restaurant && restaurant.gallery) ? restaurant.gallery : [];
-
-    if (items.length === 0) {
-        // No gallery items: clear grid and show fallback
-        galleryGrid.innerHTML = '';
-        galleryGrid.setAttribute('aria-hidden', 'true');
-        if (galleryEmpty) {
-            galleryEmpty.style.display = 'block';
-            galleryEmpty.removeAttribute('aria-hidden');
-        }
-        return;
-    }
-
-    // Has items: render figures matching the existing static structure exactly
+    const rawItems = (restaurant && Array.isArray(restaurant.gallery)) ? restaurant.gallery : [];
     const fragment = document.createDocumentFragment();
-    items.forEach(function(item) {
-        var li = document.createElement('li');
-        var fig = document.createElement('figure');
+
+    rawItems.forEach(function(item) {
+        if (!item || typeof item !== 'object') return;
+        const imgSrc = item.src || item.image || item.url;
+        const safeSrc = sanitizeDetailAssetUrl(imgSrc);
+        if (!safeSrc) return;
+
+        const altText = (typeof item.alt === 'string' && item.alt.trim()) ? item.alt.trim() : 'Gallery photo';
+        const li = document.createElement('li');
+        const fig = document.createElement('figure');
         fig.className = 'gallery-image-wrapper overflow-hidden relative cursor-pointer';
-        fig.setAttribute('aria-label', item.alt || 'Gallery photo');
+        fig.setAttribute('aria-label', altText);
         fig.setAttribute('tabindex', '0');
         fig.setAttribute('role', 'button');
 
-        const imgSrc = item && (item.src || item.image || item.url);
-        if (imgSrc) {
-            var img = document.createElement('img');
-            img.src = getAssetPath(imgSrc);
-            img.alt = item.alt || 'Gallery photo';
-            img.className = 'w-full h-full object-cover transition-transform duration-300 hover:scale-105';
-            img.loading = 'lazy';
-            fig.appendChild(img);
-        }
+        const img = document.createElement('img');
+        img.src = safeSrc;
+        img.alt = altText;
+        img.className = 'w-full h-full object-cover transition-transform duration-300 hover:scale-105';
+        img.loading = 'lazy';
+        fig.appendChild(img);
 
         li.appendChild(fig);
         fragment.appendChild(li);
     });
 
+    if (fragment.children.length === 0) {
+        galleryGrid.innerHTML = '';
+        galleryGrid.style.display = 'none';
+        galleryGrid.setAttribute('aria-hidden', 'true');
+        if (galleryEmpty) {
+            galleryEmpty.style.display = 'flex';
+            galleryEmpty.removeAttribute('aria-hidden');
+        }
+        return;
+    }
+
     galleryGrid.innerHTML = '';
+    galleryGrid.style.display = '';
     galleryGrid.removeAttribute('aria-hidden');
     galleryGrid.appendChild(fragment);
 
@@ -4613,8 +4816,9 @@ function renderRestaurantMenu(restaurant) {
 
     function syncExternalMenuCTA() {
         if (!externalCta || !externalLink) return;
-        if (restaurant && restaurant.external_menu_url) {
-            externalLink.href = restaurant.external_menu_url;
+        const safeMenuUrl = sanitizeSafeHttpUrl(restaurant && restaurant.external_menu_url);
+        if (safeMenuUrl) {
+            externalLink.setAttribute('href', safeMenuUrl);
             externalCta.style.display = 'block';
             externalCta.removeAttribute('aria-hidden');
         } else {
@@ -4642,10 +4846,11 @@ function renderRestaurantMenu(restaurant) {
 
     if (categories.length === 0) {
         menuContainer.innerHTML = '';
+        menuContainer.style.display = 'none';
         menuContainer.setAttribute('aria-hidden', 'true');
         hideCategoryNav();
         if (menuEmpty) {
-            menuEmpty.style.display = 'block';
+            menuEmpty.style.display = 'flex';
             menuEmpty.removeAttribute('aria-hidden');
         }
         syncExternalMenuCTA();
@@ -4657,12 +4862,21 @@ function renderRestaurantMenu(restaurant) {
     let validCategoryIndex = 0;
 
     categories.forEach(function(cat) {
-        if (!cat || !cat.items || cat.items.length === 0) return;
+        if (!cat || typeof cat !== 'object' || !Array.isArray(cat.items)) return;
+
+        const validItems = cat.items.filter(function(item) {
+            return item && typeof item === 'object' && typeof item.name === 'string' && item.name.trim().length > 0;
+        });
+        if (validItems.length === 0) return;
+
+        const categoryLabel = (typeof cat.category === 'string' && cat.category.trim()) ? cat.category.trim() : 'Menu';
+        const rawSectionId = (typeof cat.id === 'string' && cat.id.trim()) ? cat.id.trim() : '';
+        const slugPart = categoryLabel.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || ('section-' + (validCategoryIndex + 1));
+        const sectionId = rawSectionId || ('menu-' + slugPart);
+        const headingId = sectionId + '-title';
 
         const section = document.createElement('div');
         section.className = 'menu-section';
-        const sectionId = cat.id || ('menu-' + cat.category.toLowerCase().replace(/[^a-z0-9]+/g, '-'));
-        const headingId = sectionId + '-title';
         section.id = sectionId;
         section.setAttribute('aria-labelledby', headingId);
 
@@ -4683,7 +4897,7 @@ function renderRestaurantMenu(restaurant) {
         const h3 = document.createElement('h3');
         h3.id = headingId;
         h3.className = 'menu-section-title';
-        h3.textContent = cat.category;
+        h3.textContent = categoryLabel;
         section.appendChild(h3);
 
         // Build category quick-navigation pill
@@ -4703,17 +4917,17 @@ function renderRestaurantMenu(restaurant) {
             }
             pillLink.href = '#' + sectionId;
             pillLink.setAttribute('data-target-id', sectionId);
-            const conciseLabel = getConciseCategoryLabel(cat.category);
+            const conciseLabel = getConciseCategoryLabel(categoryLabel) || categoryLabel;
             pillLink.textContent = conciseLabel;
-            if (conciseLabel !== cat.category) {
-                pillLink.setAttribute('title', cat.category);
+            if (conciseLabel !== categoryLabel) {
+                pillLink.setAttribute('title', categoryLabel);
             }
             pillLi.appendChild(pillLink);
             pillsFragment.appendChild(pillLi);
         }
         validCategoryIndex++;
 
-        cat.items.forEach(function(item) {
+        validItems.forEach(function(item) {
             const itemDiv = document.createElement('div');
             itemDiv.className = 'menu-item';
 
@@ -4721,23 +4935,23 @@ function renderRestaurantMenu(restaurant) {
             infoDiv.className = 'menu-item-info';
 
             const h4 = document.createElement('h4');
-            h4.textContent = item.name;
+            h4.textContent = item.name.trim();
             infoDiv.appendChild(h4);
 
-            if (item.description) {
+            if (typeof item.description === 'string' && item.description.trim()) {
                 const p = document.createElement('p');
                 p.className = 'text-small text-muted';
                 p.style.marginTop = 'var(--space-1)';
-                p.textContent = item.description;
+                p.textContent = item.description.trim();
                 infoDiv.appendChild(p);
             }
 
             itemDiv.appendChild(infoDiv);
 
-            if (item.price) {
+            if (item.price !== undefined && item.price !== null && String(item.price).trim() !== '') {
                 const priceDiv = document.createElement('div');
                 priceDiv.className = 'menu-item-price';
-                const priceStr = String(item.price);
+                const priceStr = String(item.price).trim();
                 const priceMatch = priceStr.match(/^(.*?)\s*(\([^)]+\))$/);
                 if (priceMatch && priceMatch[1] && priceMatch[2]) {
                     const mainSpan = document.createElement('span');
@@ -4763,10 +4977,11 @@ function renderRestaurantMenu(restaurant) {
 
     if (fragment.children.length === 0) {
         menuContainer.innerHTML = '';
+        menuContainer.style.display = 'none';
         menuContainer.setAttribute('aria-hidden', 'true');
         hideCategoryNav();
         if (menuEmpty) {
-            menuEmpty.style.display = 'block';
+            menuEmpty.style.display = 'flex';
             menuEmpty.removeAttribute('aria-hidden');
         }
         syncExternalMenuCTA();
@@ -4774,6 +4989,7 @@ function renderRestaurantMenu(restaurant) {
     }
 
     menuContainer.innerHTML = '';
+    menuContainer.style.display = '';
     menuContainer.removeAttribute('aria-hidden');
     menuContainer.appendChild(fragment);
 
@@ -4842,6 +5058,7 @@ function renderRestaurantMenu(restaurant) {
 
 let activeRestaurantMap = null;
 let activeLazyObserver = null;
+let activeLazyOptions = null;
 let lazyMapStatus = 'idle'; // 'idle' | 'observing' | 'initializing' | 'initialized' | 'failed' | 'destroyed'
 
 /**
@@ -4869,6 +5086,7 @@ function destroyRestaurantMap(container) {
         } catch (_) {}
         activeLazyObserver = null;
     }
+    activeLazyOptions = null;
     if (activeRestaurantMap) {
         if (activeRestaurantMap.resizeObserver) {
             try {
@@ -5049,10 +5267,28 @@ function initLazyRestaurantMap(options = {}) {
         return 'failed';
     }
 
-    // 2. Prevent duplicate initialization if this exact map is already active
+    // 2. Prevent duplicate initialization/observer teardown if coordinates match
     if (lazyMapStatus === 'initialized' && activeRestaurantMap && activeRestaurantMap.container === el) {
         if (activeRestaurantMap.latitude === latitude && activeRestaurantMap.longitude === longitude) {
+            if (activeRestaurantMap.marker && (activeRestaurantMap.name !== (name || null) || activeRestaurantMap.address !== (address || null))) {
+                const safeName = name ? escapeMapHtml(name) : '';
+                const safeAddress = address ? escapeMapHtml(address) : '';
+                const popupTitle = safeName ? `<strong class="text-dark font-semibold text-sm block mb-1">${safeName}</strong>` : '';
+                const popupAddress = safeAddress ? `<p class="text-dark/75 text-xs m-0 leading-relaxed">${safeAddress}</p>` : '';
+                if (typeof activeRestaurantMap.marker.setPopupContent === 'function') {
+                    activeRestaurantMap.marker.setPopupContent(`<div class="bitemap-map-popup p-1 font-sans">${popupTitle}${popupAddress}</div>`);
+                }
+                activeRestaurantMap.name = name || null;
+                activeRestaurantMap.address = address || null;
+            }
             return 'initialized';
+        }
+    }
+    if (lazyMapStatus === 'observing' && activeLazyObserver && activeLazyOptions && activeLazyOptions.container === el) {
+        if (activeLazyOptions.latitude === latitude && activeLazyOptions.longitude === longitude) {
+            activeLazyOptions.name = name;
+            activeLazyOptions.address = address;
+            return 'observing';
         }
     }
 
@@ -5078,6 +5314,7 @@ function initLazyRestaurantMap(options = {}) {
     }
 
     // 6. Set up IntersectionObserver with rootMargin: 300px 0px
+    activeLazyOptions = { container: el, latitude, longitude, name, address };
     lazyMapStatus = 'observing';
     const observer = new IntersectionObserver((entries, obs) => {
         for (const entry of entries) {
@@ -5085,8 +5322,10 @@ function initLazyRestaurantMap(options = {}) {
                 // Disconnect immediately to prevent duplicate triggers
                 obs.disconnect();
                 activeLazyObserver = null;
+                const latestOptions = activeLazyOptions || options;
+                activeLazyOptions = null;
                 // Initialize the real Leaflet map
-                initRestaurantMap(options);
+                initRestaurantMap(latestOptions);
                 break;
             }
         }
@@ -5106,6 +5345,25 @@ function initLazyRestaurantMap(options = {}) {
  * Shows locked fallback "Location unavailable" if address is missing.
  * Initializes Geoapify map visualization lazily if valid coordinates are present.
  */
+function createDetailExternalLinkIcon() {
+    if (typeof document.createElementNS !== 'function') return null;
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('class', 'w-3.5 h-3.5 inline shrink-0');
+    svg.setAttribute('fill', 'none');
+    svg.setAttribute('stroke', 'currentColor');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('aria-hidden', 'true');
+    svg.setAttribute('width', '14');
+    svg.setAttribute('height', '14');
+    const pathEl = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    pathEl.setAttribute('stroke-linecap', 'round');
+    pathEl.setAttribute('stroke-linejoin', 'round');
+    pathEl.setAttribute('stroke-width', '2');
+    pathEl.setAttribute('d', 'M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14');
+    svg.appendChild(pathEl);
+    return svg;
+}
+
 function renderRestaurantLocation(restaurant) {
     const locationMap = document.querySelector('[data-detail="location-map"]');
     const addressText = document.querySelector('[data-detail="address-text"]');
@@ -5139,41 +5397,114 @@ function renderRestaurantLocation(restaurant) {
         if (addressText) {
             addressText.textContent = location;
         } else if (locationAddress) {
-            locationAddress.innerHTML = '<p class="text-lead">' + location + '</p>';
+            locationAddress.innerHTML = '';
+            const pAddr = document.createElement('p');
+            pAddr.className = 'text-lead';
+            pAddr.setAttribute('data-detail', 'address-text');
+            pAddr.textContent = location;
+            locationAddress.appendChild(pAddr);
         }
         if (locationAddress) {
             locationAddress.style.display = '';
             locationAddress.removeAttribute('aria-hidden');
 
-            // Render optional contact info (phone / website) if available
+            // Render optional validated contact info cleanly using DOM APIs (zero raw innerHTML)
             const existingContact = locationAddress.querySelector('.location-contact-info');
             if (existingContact) existingContact.remove();
 
-            if (restaurant && (restaurant.website || restaurant.phone || restaurant.external_links)) {
-                const contactDiv = document.createElement('div');
-                contactDiv.className = 'location-contact-info mt-3 pt-3 border-t border-dark/10 flex flex-col gap-1.5 text-sm text-dark/75 break-words';
-                if (restaurant.phone) {
-                    const pPhone = document.createElement('p');
-                    pPhone.innerHTML = `<strong>Phone:</strong> <a href="tel:${restaurant.phone}" class="hover:underline text-dark">${restaurant.phone}</a>`;
-                    contactDiv.appendChild(pPhone);
+            const contactDiv = document.createElement('div');
+            contactDiv.className = 'location-contact-info mt-3 pt-3 border-t border-dark/10 flex flex-col gap-1.5 text-sm text-dark/75 break-words';
+
+            if (restaurant && typeof restaurant.phone === 'string' && restaurant.phone.trim()) {
+                const rawPhone = restaurant.phone.trim();
+                const safeTel = sanitizeTelHref(rawPhone);
+                const pPhone = document.createElement('p');
+                const strong = document.createElement('strong');
+                strong.textContent = 'Phone: ';
+                pPhone.appendChild(strong);
+                if (safeTel) {
+                    const telLink = document.createElement('a');
+                    telLink.href = safeTel;
+                    telLink.className = 'hover:underline text-dark';
+                    telLink.textContent = rawPhone;
+                    pPhone.appendChild(telLink);
+                } else {
+                    pPhone.appendChild(document.createTextNode(rawPhone));
                 }
-                if (Array.isArray(restaurant.external_links) && restaurant.external_links.length > 0) {
-                    restaurant.external_links.forEach(link => {
-                        if (!link || !link.url) return;
-                        const pLink = document.createElement('p');
-                        pLink.className = 'break-all';
-                        pLink.style.cssText = 'word-break: break-all; overflow-wrap: anywhere;';
-                        const label = link.label || 'Tautan';
-                        pLink.innerHTML = `<a href="${link.url}" target="_blank" rel="noopener noreferrer" class="external-link hover:underline text-terracotta font-medium inline-flex items-center gap-1.5 break-all" style="word-break: break-all; overflow-wrap: anywhere;"><span>${label}</span> <svg class="w-3.5 h-3.5 inline shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true" width="14" height="14"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14" /></svg></a>`;
-                        contactDiv.appendChild(pLink);
-                    });
-                } else if (restaurant.website) {
-                    const pWeb = document.createElement('p');
-                    pWeb.className = 'break-all';
-                    pWeb.style.cssText = 'word-break: break-all; overflow-wrap: anywhere;';
-                    pWeb.innerHTML = `<strong>Selengkapnya</strong> <a href="${restaurant.website}" target="_blank" rel="noopener noreferrer" class="hover:underline text-terracotta break-all" style="word-break: break-all; overflow-wrap: anywhere;">${restaurant.website}</a>`;
-                    contactDiv.appendChild(pWeb);
+                contactDiv.appendChild(pPhone);
+            }
+
+            const renderedLinks = [];
+            const seenUrls = new Set();
+
+            if (restaurant && Array.isArray(restaurant.external_links)) {
+                restaurant.external_links.forEach(link => {
+                    if (!link || typeof link !== 'object') return;
+                    const safeUrl = sanitizeSafeHttpUrl(link.url);
+                    if (!safeUrl || seenUrls.has(safeUrl)) return;
+                    seenUrls.add(safeUrl);
+                    const label = (typeof link.label === 'string' && link.label.trim()) ? link.label.trim() : 'Tautan';
+                    renderedLinks.push({ label, url: safeUrl, isWebsiteFallback: false });
+                });
+            }
+
+            if (renderedLinks.length === 0 && restaurant) {
+                const safeWebsite = sanitizeSafeHttpUrl(restaurant.website);
+                if (safeWebsite && !seenUrls.has(safeWebsite)) {
+                    seenUrls.add(safeWebsite);
+                    renderedLinks.push({ label: safeWebsite, url: safeWebsite, isWebsiteFallback: true });
                 }
+                const safeMaps = sanitizeSafeHttpUrl(restaurant.maps_url);
+                if (safeMaps && !seenUrls.has(safeMaps)) {
+                    seenUrls.add(safeMaps);
+                    renderedLinks.push({ label: 'Petunjuk Arah', url: safeMaps, isWebsiteFallback: false });
+                }
+                const safeInstagram = sanitizeSafeHttpUrl(restaurant.instagram_url);
+                if (safeInstagram && !seenUrls.has(safeInstagram)) {
+                    seenUrls.add(safeInstagram);
+                    renderedLinks.push({ label: 'Instagram Resmi', url: safeInstagram, isWebsiteFallback: false });
+                }
+            }
+
+            renderedLinks.forEach(entry => {
+                const pLink = document.createElement('p');
+                pLink.className = 'break-all';
+                pLink.style.cssText = 'word-break: break-all; overflow-wrap: anywhere;';
+
+                if (entry.isWebsiteFallback) {
+                    const strongWeb = document.createElement('strong');
+                    strongWeb.textContent = 'Selengkapnya ';
+                    pLink.appendChild(strongWeb);
+
+                    const webAnchor = document.createElement('a');
+                    webAnchor.href = entry.url;
+                    webAnchor.target = '_blank';
+                    webAnchor.rel = 'noopener noreferrer';
+                    webAnchor.className = 'hover:underline text-terracotta break-all';
+                    webAnchor.style.cssText = 'word-break: break-all; overflow-wrap: anywhere;';
+                    webAnchor.textContent = entry.label;
+                    pLink.appendChild(webAnchor);
+                } else {
+                    const anchor = document.createElement('a');
+                    anchor.href = entry.url;
+                    anchor.target = '_blank';
+                    anchor.rel = 'noopener noreferrer';
+                    anchor.className = 'external-link hover:underline text-terracotta font-medium inline-flex items-center gap-1.5 break-all';
+                    anchor.style.cssText = 'word-break: break-all; overflow-wrap: anywhere;';
+
+                    const spanLabel = document.createElement('span');
+                    spanLabel.textContent = entry.label;
+                    anchor.appendChild(spanLabel);
+
+                    const icon = createDetailExternalLinkIcon();
+                    if (icon) anchor.appendChild(icon);
+                    pLink.appendChild(anchor);
+                }
+
+                contactDiv.appendChild(pLink);
+            });
+
+            if (contactDiv.children.length > 0) {
                 locationAddress.appendChild(contactDiv);
             }
         }
@@ -5197,16 +5528,15 @@ function renderRestaurantLocation(restaurant) {
             addressText.textContent = 'Location unavailable.';
         }
         if (locationEmpty) {
-            locationEmpty.style.display = 'block';
+            locationEmpty.style.display = 'flex';
             locationEmpty.removeAttribute('aria-hidden');
         }
     }
 }
 
 /**
- * Renders the restaurant opening hours.
- * Uses verified canonical day/time values directly without timezone conversion.
- * Shows "Hours not available." fallback if hours are missing.
+ * Renders the restaurant opening hours using verified Asia/Jakarta time semantics.
+ * Uses the unified getRestaurantTodayStatus() parser with consistent missing-day handling.
  */
 function renderRestaurantHours(restaurant) {
     const hoursList = document.querySelector('[data-detail="hours-list"]');
@@ -5228,7 +5558,7 @@ function renderRestaurantHours(restaurant) {
         hoursList.style.display = 'none';
         hoursList.setAttribute('aria-hidden', 'true');
         if (hoursEmpty) {
-            hoursEmpty.style.display = 'block';
+            hoursEmpty.style.display = 'flex';
             hoursEmpty.removeAttribute('aria-hidden');
         }
         return;
@@ -5236,18 +5566,12 @@ function renderRestaurantHours(restaurant) {
 
     const fragment = document.createDocumentFragment();
     const days = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
-    const dayNames = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
-    const todayName = dayNames[new Date().getDay()];
-
-    let todayHoursStr = null;
+    const { dayName: todayName } = getJakartaDateParts();
 
     days.forEach(function(day) {
-        if (!hours[day]) return;
-        const time = hours[day];
+        const rawTime = hours[day];
+        if (typeof rawTime !== 'string' || !rawTime.trim()) return;
         const isToday = day === todayName;
-        if (isToday) {
-            todayHoursStr = time;
-        }
 
         const row = document.createElement('div');
         row.className = 'hours-row' + (isToday ? ' hours-today' : '');
@@ -5256,12 +5580,23 @@ function renderRestaurantHours(restaurant) {
         dt.textContent = day + (isToday ? ' (Today)' : '');
 
         const dd = document.createElement('dd');
-        dd.textContent = time;
+        dd.textContent = rawTime.trim();
 
         row.appendChild(dt);
         row.appendChild(dd);
         fragment.appendChild(row);
     });
+
+    if (fragment.children.length === 0) {
+        hoursList.innerHTML = '';
+        hoursList.style.display = 'none';
+        hoursList.setAttribute('aria-hidden', 'true');
+        if (hoursEmpty) {
+            hoursEmpty.style.display = 'flex';
+            hoursEmpty.removeAttribute('aria-hidden');
+        }
+        return;
+    }
 
     hoursList.innerHTML = '';
     hoursList.style.display = '';
@@ -5273,52 +5608,15 @@ function renderRestaurantHours(restaurant) {
         hoursEmpty.setAttribute('aria-hidden', 'true');
     }
 
-    // Determine Today's open/closing/closed status if time format is verifiable
-    if (hoursHeading && todayHoursStr) {
-        if (/24\s*(jam|hours?)/i.test(todayHoursStr)) {
-            const statusBadge = document.createElement('span');
-            statusBadge.className = 'hours-status-badge badge badge-success';
-            statusBadge.style.marginLeft = 'var(--space-2)';
-            statusBadge.style.fontSize = 'var(--font-size-xs)';
-            statusBadge.style.verticalAlign = 'middle';
-            statusBadge.textContent = 'Open 24 hours';
-            hoursHeading.appendChild(statusBadge);
-        } else {
-            const timeMatch = todayHoursStr.match(/(\d{1,2}):(\d{2})\s*[–-]\s*(\d{1,2}):(\d{2})/);
-            if (timeMatch) {
-                const now = new Date();
-                const currentMins = now.getHours() * 60 + now.getMinutes();
-                const openMins = parseInt(timeMatch[1], 10) * 60 + parseInt(timeMatch[2], 10);
-                const closeMins = parseInt(timeMatch[3], 10) * 60 + parseInt(timeMatch[4], 10);
-
-                let statusText = '';
-                let badgeClass = 'badge badge-neutral';
-
-                if (currentMins >= openMins && currentMins < closeMins) {
-                    if (openMins === 0 && closeMins === 1440) {
-                        statusText = 'Open 24 hours';
-                        badgeClass = 'badge badge-success';
-                    } else if (closeMins - currentMins <= 30) {
-                        statusText = 'Closing soon';
-                        badgeClass = 'badge badge-primary';
-                    } else {
-                        statusText = 'Open now';
-                        badgeClass = 'badge badge-success';
-                    }
-                } else {
-                    statusText = 'Closed';
-                    badgeClass = 'badge badge-neutral';
-                }
-
-                const statusBadge = document.createElement('span');
-                statusBadge.className = 'hours-status-badge ' + badgeClass;
-                statusBadge.style.marginLeft = 'var(--space-2)';
-                statusBadge.style.fontSize = 'var(--font-size-xs)';
-                statusBadge.style.verticalAlign = 'middle';
-                statusBadge.textContent = statusText;
-                hoursHeading.appendChild(statusBadge);
-            }
-        }
+    const status = getRestaurantTodayStatus(restaurant);
+    if (hoursHeading && status) {
+        const statusBadge = document.createElement('span');
+        statusBadge.className = 'hours-status-badge ' + (status.detailBadgeClass || 'badge badge-neutral');
+        statusBadge.style.marginLeft = 'var(--space-2)';
+        statusBadge.style.fontSize = 'var(--font-size-xs)';
+        statusBadge.style.verticalAlign = 'middle';
+        statusBadge.textContent = status.detailLabel || status.label || 'Closed';
+        hoursHeading.appendChild(statusBadge);
     }
 }
 
@@ -5327,9 +5625,66 @@ function renderRestaurantHours(restaurant) {
 // ==========================================
 
 /**
+ * Safely reconciles a Detail Reserve CTA between <a> (enabled) and disabled <button>
+ * without ever setting href on a <button> element.
+ */
+function replaceDetailReserveElement(currentEl, canReserve, targetUrl, isCta) {
+    if (!currentEl) return null;
+    const detailAttr = isCta ? 'cta-reserve-btn' : 'reserve-btn';
+    const enabledClass = isCta
+        ? 'btn btn-primary inline-flex items-center justify-center gap-2 py-3 px-6 border-2 border-terracotta rounded-full text-sm font-semibold text-white bg-terracotta hover:bg-[#B25132] hover:border-[#B25132] focus-visible:bg-[#B25132] focus-visible:border-[#B25132] transition-colors duration-250 whitespace-nowrap cursor-pointer mt-2'
+        : 'btn btn-primary inline-flex items-center justify-center gap-2 py-2.5 px-5 border-2 border-terracotta rounded-full text-sm font-semibold text-white bg-terracotta hover:bg-[#B25132] hover:border-[#B25132] focus-visible:bg-[#B25132] focus-visible:border-[#B25132] transition-colors whitespace-nowrap cursor-pointer flex-1 sm:flex-initial';
+    const disabledClass = isCta
+        ? 'btn btn-secondary inline-flex items-center justify-center gap-2 py-3 px-6 border-2 border-dark/20 rounded-full text-sm font-semibold text-dark/40 bg-dark/5 cursor-not-allowed mt-2'
+        : 'btn btn-secondary inline-flex items-center justify-center gap-2 py-2.5 px-5 border border-dark/15 rounded-full text-sm font-medium text-dark/45 bg-dark/5 cursor-not-allowed flex-1 sm:flex-initial';
+
+    const desiredTag = canReserve ? 'A' : 'BUTTON';
+    let targetEl = currentEl;
+
+    if (String(currentEl.tagName || '').toUpperCase() !== desiredTag) {
+        const replacement = document.createElement(canReserve ? 'a' : 'button');
+        replacement.setAttribute('data-detail', detailAttr);
+        if (!canReserve) {
+            replacement.setAttribute('type', 'button');
+        }
+        if (currentEl.parentNode && typeof currentEl.parentNode.replaceChild === 'function') {
+            currentEl.parentNode.replaceChild(replacement, currentEl);
+            targetEl = replacement;
+        }
+    }
+
+    targetEl.style.display = '';
+    targetEl.removeAttribute('aria-hidden');
+
+    if (canReserve) {
+        if (String(targetEl.tagName || '').toUpperCase() === 'A') {
+            targetEl.setAttribute('href', targetUrl);
+            targetEl.removeAttribute('disabled');
+            targetEl.removeAttribute('aria-disabled');
+            targetEl.disabled = false;
+            targetEl.className = enabledClass;
+            targetEl.textContent = 'Reserve a Table';
+        } else {
+            // Mock element fallback without replaceChild: never assign href to a <button>
+            targetEl.removeAttribute('href');
+            targetEl.style.display = 'none';
+            targetEl.setAttribute('aria-hidden', 'true');
+        }
+    } else {
+        targetEl.removeAttribute('href');
+        targetEl.setAttribute('disabled', '');
+        targetEl.setAttribute('aria-disabled', 'true');
+        targetEl.disabled = true;
+        targetEl.className = disabledClass;
+        targetEl.textContent = 'Reservations Unavailable';
+    }
+
+    return targetEl;
+}
+
+/**
  * Renders the reservation call-to-action buttons/sections based on canonical capability.
- * Enables/links Reserve buttons if reservation_enabled === true.
- * Hides Reserve buttons and provides clear fallback text if unsupported.
+ * Safely swaps disabled <button> and enabled <a href="reservation.html?id=..."> elements.
  */
 function renderRestaurantReservationCTA(restaurant) {
     const heroReserveBtn = document.querySelector('[data-detail="reserve-btn"]');
@@ -5337,38 +5692,16 @@ function renderRestaurantReservationCTA(restaurant) {
     const ctaText = document.querySelector('[data-detail="reservation-cta-text"]');
 
     const canReserve = hasReservationCapability(restaurant);
-
     const targetUrl = restaurant && restaurant.id ? 'reservation.html?id=' + encodeURIComponent(restaurant.id) : 'reservation.html';
 
-    if (heroReserveBtn) {
-        if (canReserve) {
-            heroReserveBtn.style.display = '';
-            heroReserveBtn.removeAttribute('aria-hidden');
-            heroReserveBtn.setAttribute('href', targetUrl);
-        } else {
-            heroReserveBtn.style.display = 'none';
-            heroReserveBtn.setAttribute('aria-hidden', 'true');
-            heroReserveBtn.removeAttribute('href');
-        }
-    }
-
-    if (ctaReserveBtn) {
-        if (canReserve) {
-            ctaReserveBtn.style.display = '';
-            ctaReserveBtn.removeAttribute('aria-hidden');
-            ctaReserveBtn.setAttribute('href', targetUrl);
-        } else {
-            ctaReserveBtn.style.display = 'none';
-            ctaReserveBtn.setAttribute('aria-hidden', 'true');
-            ctaReserveBtn.removeAttribute('href');
-        }
-    }
+    replaceDetailReserveElement(heroReserveBtn, canReserve, targetUrl, false);
+    replaceDetailReserveElement(ctaReserveBtn, canReserve, targetUrl, true);
 
     if (ctaText) {
         if (canReserve) {
             ctaText.textContent = 'Reserve your table before you arrive.';
         } else {
-            ctaText.textContent = "Reservations aren't available for this restaurant.";
+            ctaText.textContent = 'Online reservations are currently unavailable for this restaurant.';
         }
     }
 }
@@ -5957,16 +6290,150 @@ function initReservationTicket() {
 // ==========================================
 
 let activeDetailController = null;
+const boundDetailCatalogPromises = typeof WeakSet === 'function' ? new WeakSet() : null;
+const attemptedSingleDetailLookups = new Map();
+
+function syncDetailQuestVisit(restaurant) {
+    if (!restaurant || !restaurant.id || typeof document === 'undefined') return;
+    if (String(restaurant.id).startsWith('geo-')) return;
+    if (!document.getElementById('restaurant-name')) return;
+    if (typeof recordQuestAction === 'function') {
+        recordQuestAction(`visit:${restaurant.id}`, `Explored ${restaurant.name} detail page`, true);
+    } else if (typeof renderQuestUI === 'function') {
+        renderQuestUI();
+    }
+}
+
+function resolveDetailDistrict(restaurant) {
+    const rawLocation = restaurant && typeof restaurant.location === 'string' ? restaurant.location : '';
+    const match = rawLocation.match(/Kec\.\s*([^,]+)/i);
+    if (match && match[1] && match[1].trim()) {
+        return match[1].trim();
+    }
+    return 'Klojen';
+}
+
+function bindDetailSsrInteractions(restaurant) {
+    if (!restaurant) return;
+    const saveBtn = document.querySelector('[data-detail="save-btn"]');
+    if (saveBtn) {
+        saveBtn.style.display = '';
+        saveBtn.removeAttribute('aria-hidden');
+        saveBtn.dataset.restaurantId = restaurant.id;
+        saveBtn.dataset.restaurantName = restaurant.name;
+        syncFavoriteButton(saveBtn, restaurant);
+    }
+    initRestaurantGallery();
+    const locationMap = document.querySelector('[data-detail="location-map"]');
+    if (locationMap && isValidRestaurantCoordinate(restaurant.latitude, restaurant.longitude)) {
+        initLazyRestaurantMap({
+            container: locationMap,
+            latitude: restaurant.latitude,
+            longitude: restaurant.longitude,
+            name: restaurant.name,
+            address: getRestaurantLocation(restaurant)
+        });
+    }
+    const pillsList = document.querySelector('[data-detail="menu-category-pills"]');
+    if (pillsList && !pillsList.dataset.ssrPillsBound) {
+        pillsList.dataset.ssrPillsBound = 'true';
+        pillsList.addEventListener('click', (e) => {
+            const pill = e.target.closest('.menu-category-pill');
+            if (!pill) return;
+            pillsList.querySelectorAll('.menu-category-pill').forEach(p => {
+                p.classList.remove('is-active');
+                p.removeAttribute('aria-current');
+            });
+            pill.classList.add('is-active');
+            pill.setAttribute('aria-current', 'location');
+        });
+    }
+    syncDetailQuestVisit(restaurant);
+}
+
+async function fetchSingleRestaurantFallback(targetId, signal = null) {
+    const cleanId = typeof targetId === 'string' ? targetId.trim() : '';
+    if (!cleanId || cleanId.startsWith('geo-')) {
+        return { restaurant: null, status: 'skipped', error: null };
+    }
+    if (getCatalogSource() !== 'laravel' || getCatalogStatus() !== 'ready') {
+        return { restaurant: null, status: 'skipped', error: null };
+    }
+
+    const cacheKey = `${getCatalogVersion()}::${cleanId}`;
+    if (attemptedSingleDetailLookups.has(cacheKey)) {
+        const cached = attemptedSingleDetailLookups.get(cacheKey);
+        return (cached && typeof cached.then === 'function') ? await cached : cached;
+    }
+
+    if (typeof fetch !== 'function') {
+        return { restaurant: null, status: 'error', error: 'FETCH_UNAVAILABLE' };
+    }
+
+    const lookupPromise = (async () => {
+        try {
+            const baseUrl = resolveCatalogApiUrl();
+            const sep = baseUrl.includes('?') ? '&' : '?';
+            const url = `${baseUrl}${sep}id=${encodeURIComponent(cleanId)}`;
+            const fetchInit = signal ? { signal } : {};
+            const response = await fetch(url, fetchInit);
+            if (!response) {
+                return { restaurant: null, status: 'error', error: 'NO_RESPONSE' };
+            }
+            if (response.status === 404) {
+                return { restaurant: null, status: 'not-found', error: null };
+            }
+            if (!response.ok) {
+                return { restaurant: null, status: 'error', error: `HTTP_${response.status}` };
+            }
+            const payload = await response.json();
+            if (!payload || typeof payload !== 'object') {
+                return { restaurant: null, status: 'error', error: 'INVALID_PAYLOAD' };
+            }
+            if (payload.status === 'error' && payload.code === 'RESTAURANT_NOT_FOUND') {
+                return { restaurant: null, status: 'not-found', error: null };
+            }
+            if (payload.status !== 'success') {
+                return { restaurant: null, status: 'error', error: 'API_ERROR' };
+            }
+            if (!payload.data || Array.isArray(payload.data) || typeof payload.data !== 'object') {
+                return { restaurant: null, status: 'not-found', error: null };
+            }
+            const normalized = normalizeCatalogRestaurant(payload.data);
+            if (!normalized) {
+                return { restaurant: null, status: 'error', error: 'NORMALIZATION_FAILED' };
+            }
+            return { restaurant: normalized, status: 'found', error: null };
+        } catch (err) {
+            if (err && err.name === 'AbortError') throw err;
+            return { restaurant: null, status: 'error', error: (err && err.message) || 'NETWORK_ERROR' };
+        }
+    })();
+
+    attemptedSingleDetailLookups.set(cacheKey, lookupPromise);
+    try {
+        const result = await lookupPromise;
+        attemptedSingleDetailLookups.set(cacheKey, result);
+        return result;
+    } catch (err) {
+        attemptedSingleDetailLookups.delete(cacheKey);
+        throw err;
+    }
+}
 
 function showRestaurantNotFound(main) {
     if (!main) return;
     destroyRestaurantMap();
     document.title = 'Restaurant Not Found – BiteMap';
 
+    const existingNotice = main.querySelector('.restaurant-not-found, .restaurant-error-state');
+    if (existingNotice) existingNotice.remove();
+
     main.querySelectorAll('section, .location-hours-wrapper').forEach(function(el) {
         el.style.display = 'none';
     });
 
+    const exploreHref = 'explore' + getPageExtension();
     const notFound = document.createElement('section');
     notFound.className = 'page-header restaurant-not-found';
     notFound.style.cssText = 'padding-block: var(--section-space-xl); text-align: center;';
@@ -5975,7 +6442,7 @@ function showRestaurantNotFound(main) {
         <div class="empty-state" style="display: flex; flex-direction: column; align-items: center; gap: var(--space-4); max-width: 520px; margin-inline: auto;">
           <h1 class="empty-state-title">Restaurant not found</h1>
           <p class="empty-state-desc text-muted">The restaurant you're looking for doesn't exist or the link may be incorrect.</p>
-          <a href="explore.html" class="btn btn-primary" style="margin-top: var(--space-2);">Back to Explore</a>
+          <a href="${escapeMapHtml(exploreHref)}" class="btn btn-primary" style="margin-top: var(--space-2);">Back to Explore</a>
         </div>
       </div>
     `;
@@ -5993,19 +6460,28 @@ function showRestaurantError(main, message) {
     destroyRestaurantMap();
     document.title = 'Unable to Load Restaurant – BiteMap';
 
+    const existingNotice = main.querySelector('.restaurant-not-found, .restaurant-error-state');
+    if (existingNotice) existingNotice.remove();
+
     main.querySelectorAll('section, .location-hours-wrapper').forEach(function(el) {
         el.style.display = 'none';
     });
 
+    const exploreHref = 'explore' + getPageExtension();
     const errorSection = document.createElement('section');
     errorSection.className = 'page-header restaurant-error-state';
     errorSection.style.cssText = 'padding-block: var(--section-space-xl); text-align: center;';
+
+    const safeMessage = (typeof message === 'string' && message.trim())
+        ? message.trim()
+        : 'We encountered an issue fetching live details for this place. Please try again later or return to Explore.';
+
     errorSection.innerHTML = `
       <div class="container">
         <div class="empty-state" style="display: flex; flex-direction: column; align-items: center; gap: var(--space-4); max-width: 520px; margin-inline: auto;">
           <h1 class="empty-state-title">Unable to load restaurant details</h1>
-          <p class="empty-state-desc text-muted">${message || "We encountered an issue fetching live details for this place. Please try again later or return to Explore."}</p>
-          <a href="explore.html" class="btn btn-primary" style="margin-top: var(--space-2);">Back to Explore</a>
+          <p class="empty-state-desc text-muted">${escapeMapHtml(safeMessage)}</p>
+          <a href="${escapeMapHtml(exploreHref)}" class="btn btn-primary" style="margin-top: var(--space-2);">Back to Explore</a>
         </div>
       </div>
     `;
@@ -6018,7 +6494,7 @@ function showRestaurantError(main, message) {
     }
 }
 
-function renderRestaurantLoading(main) {
+function renderRestaurantLoading(main, isGeoapify = false) {
     if (!main) return;
     destroyRestaurantMap();
     document.title = 'Loading restaurant details… – BiteMap';
@@ -6032,53 +6508,115 @@ function renderRestaurantLoading(main) {
         el.style.display = '';
     });
 
+    const atlasMeta = document.querySelector('[data-detail="atlas-meta"]');
+    if (atlasMeta) {
+        atlasMeta.style.display = 'none';
+        atlasMeta.setAttribute('aria-hidden', 'true');
+    }
+
     const nameEl = document.querySelector('[data-detail="name"]');
-    if (nameEl) nameEl.textContent = 'Loading place details…';
+    if (nameEl) nameEl.textContent = isGeoapify ? 'Loading place details…' : 'Loading restaurant details…';
 
     const categoryEl = document.querySelector('[data-detail="category"]');
-    if (categoryEl) categoryEl.textContent = '…';
+    if (categoryEl) categoryEl.textContent = '—';
 
     const metaEl = document.querySelector('[data-detail="meta"]');
     if (metaEl) metaEl.innerHTML = '<span class="inline-block animate-pulse text-dark/50" role="status">Loading restaurant details…</span>';
 
+    const aboutContent = document.querySelector('[data-detail="about-content"]');
+    if (aboutContent) aboutContent.style.display = '';
+
     const descEl = document.querySelector('[data-detail="description"]');
-    if (descEl) descEl.textContent = 'Fetching verified details from Geoapify…';
+    if (descEl) {
+        descEl.style.display = '';
+        descEl.textContent = isGeoapify ? 'Fetching verified details from Geoapify…' : 'Loading restaurant overview…';
+    }
 
     const descLongEl = document.querySelector('[data-detail="description-long"]');
     if (descLongEl) descLongEl.style.display = 'none';
 
+    const checkinBtn = document.querySelector('[data-detail="checkin-btn"]') || document.querySelector('.restaurant-actions .btn-quest-checkin');
+    if (checkinBtn) {
+        checkinBtn.style.display = 'none';
+        checkinBtn.setAttribute('aria-hidden', 'true');
+    }
+
+    const saveBtn = document.querySelector('[data-detail="save-btn"]');
+    if (saveBtn) {
+        saveBtn.style.display = 'none';
+        saveBtn.setAttribute('aria-hidden', 'true');
+    }
+
     const reserveBtn = document.querySelector('[data-detail="reserve-btn"]');
-    if (reserveBtn) reserveBtn.style.display = 'none';
+    if (reserveBtn) {
+        reserveBtn.style.display = 'none';
+        reserveBtn.setAttribute('aria-hidden', 'true');
+    }
 
     const ctaReserveBtn = document.querySelector('[data-detail="cta-reserve-btn"]');
-    if (ctaReserveBtn) ctaReserveBtn.style.display = 'none';
+    if (ctaReserveBtn) {
+        ctaReserveBtn.style.display = 'none';
+        ctaReserveBtn.setAttribute('aria-hidden', 'true');
+    }
 
     const ctaText = document.querySelector('[data-detail="reservation-cta-text"]');
     if (ctaText) ctaText.textContent = 'Loading details…';
+
+    const locationAddress = document.querySelector('[data-detail="location-address"]');
+    if (locationAddress) {
+        const existingContact = locationAddress.querySelector('.location-contact-info');
+        if (existingContact) existingContact.remove();
+        locationAddress.style.display = '';
+        locationAddress.removeAttribute('aria-hidden');
+    }
 
     const addressText = document.querySelector('[data-detail="address-text"]');
     if (addressText) addressText.textContent = 'Loading address…';
 
     const locationMap = document.querySelector('[data-detail="location-map"]');
     if (locationMap) {
+        locationMap.style.display = '';
+        locationMap.removeAttribute('aria-hidden');
         locationMap.innerHTML = '<div class="flex items-center justify-center w-full h-full text-dark/40 text-sm animate-pulse"><span>Loading map…</span></div>';
+    }
+
+    const hoursHeading = document.getElementById('hours-heading');
+    if (hoursHeading) {
+        const existingStatus = hoursHeading.querySelector('.hours-status-badge');
+        if (existingStatus) existingStatus.remove();
     }
 
     const hoursList = document.querySelector('[data-detail="hours-list"]');
     if (hoursList) {
         hoursList.innerHTML = '<div class="text-sm text-dark/50 py-2 animate-pulse">Loading opening hours…</div>';
         hoursList.style.display = '';
+        hoursList.removeAttribute('aria-hidden');
+    }
+
+    const menuNav = document.querySelector('[data-detail="menu-category-nav"]');
+    if (menuNav) {
+        menuNav.style.display = 'none';
+        menuNav.setAttribute('aria-hidden', 'true');
+    }
+
+    const externalCta = document.querySelector('[data-detail="menu-external-cta"]');
+    if (externalCta) {
+        externalCta.style.display = 'none';
+        externalCta.setAttribute('aria-hidden', 'true');
     }
 
     const menuContainer = document.querySelector('[data-detail="menu-container"]');
     if (menuContainer) {
         menuContainer.innerHTML = '<div class="text-sm text-dark/50 py-4 animate-pulse">Checking menu availability…</div>';
         menuContainer.style.display = '';
+        menuContainer.removeAttribute('aria-hidden');
     }
 
     const galleryGrid = document.querySelector('[data-detail="gallery-grid"]');
     if (galleryGrid) {
         galleryGrid.innerHTML = '';
+        galleryGrid.style.display = 'none';
+        galleryGrid.setAttribute('aria-hidden', 'true');
     }
 
     // Hide empty state elements while loading
@@ -6103,6 +6641,45 @@ function renderRestaurantContent(restaurant, main) {
         });
     }
 
+    // -- Bind header Atlas metadata when supported by DOM --
+    const atlasMeta = document.querySelector('[data-detail="atlas-meta"]');
+    const stopBadge = document.querySelector('[data-detail="stop-badge"]');
+    const coordsBadge = document.querySelector('[data-detail="coords-badge"]');
+    const stopCode = typeof getAtlasStopCode === 'function' ? getAtlasStopCode(restaurant) : '';
+    const hasCoords = isValidRestaurantCoordinate(restaurant.latitude, restaurant.longitude);
+
+    if (stopBadge) {
+        if (stopCode) {
+            stopBadge.textContent = `${stopCode} \u00b7 ${resolveDetailDistrict(restaurant)}`;
+            stopBadge.style.display = '';
+            stopBadge.removeAttribute('aria-hidden');
+        } else {
+            stopBadge.textContent = '';
+            stopBadge.style.display = 'none';
+            stopBadge.setAttribute('aria-hidden', 'true');
+        }
+    }
+    if (coordsBadge) {
+        if (hasCoords) {
+            coordsBadge.textContent = `LAT ${restaurant.latitude.toFixed(4)}, LON ${restaurant.longitude.toFixed(4)}`;
+            coordsBadge.style.display = '';
+            coordsBadge.removeAttribute('aria-hidden');
+        } else {
+            coordsBadge.textContent = '';
+            coordsBadge.style.display = 'none';
+            coordsBadge.setAttribute('aria-hidden', 'true');
+        }
+    }
+    if (atlasMeta) {
+        if (stopCode || hasCoords) {
+            atlasMeta.style.display = '';
+            atlasMeta.removeAttribute('aria-hidden');
+        } else {
+            atlasMeta.style.display = 'none';
+            atlasMeta.setAttribute('aria-hidden', 'true');
+        }
+    }
+
     // -- Bind identity fields -----------------------
     document.title = restaurant.name + ' – BiteMap';
     const nameEl = document.querySelector('[data-detail="name"]');
@@ -6110,33 +6687,61 @@ function renderRestaurantContent(restaurant, main) {
 
     const categoryEl = document.querySelector('[data-detail="category"]');
     if (categoryEl) {
-        const parts = [restaurant.category];
-        if (restaurant.cuisine) parts.push(restaurant.cuisine);
-        categoryEl.textContent = parts.join(' · ');
+        const parts = [];
+        if (typeof restaurant.category === 'string' && restaurant.category.trim()) {
+            parts.push(restaurant.category.trim());
+        }
+        if (typeof restaurant.cuisine === 'string' && restaurant.cuisine.trim()) {
+            parts.push(restaurant.cuisine.trim());
+        }
+        categoryEl.textContent = parts.length > 0 ? parts.join(' \u2022 ') : '—';
     }
 
     const metaEl = document.querySelector('[data-detail="meta"]');
     if (metaEl) {
-        const metaParts = [];
-        if (typeof restaurant.rating === 'number') {
-            metaParts.push('<span class="rating-icon" aria-hidden="true">&#9733;</span> ' + restaurant.rating.toFixed(1));
+        metaEl.innerHTML = '';
+        const frag = document.createDocumentFragment();
+        const isNumericRating = typeof restaurant.rating === 'number' && Number.isFinite(restaurant.rating);
+
+        if (isNumericRating) {
+            const starSpan = document.createElement('span');
+            starSpan.className = 'rating-icon';
+            starSpan.setAttribute('aria-hidden', 'true');
+            starSpan.textContent = '\u2605';
+            frag.appendChild(starSpan);
+            frag.appendChild(document.createTextNode(' ' + restaurant.rating.toFixed(1) + ' '));
+            const demoSpan = document.createElement('span');
+            demoSpan.className = 'text-[10px] opacity-75';
+            demoSpan.textContent = '(Demo)';
+            frag.appendChild(demoSpan);
         } else {
-            metaParts.push('<span>New &middot; No reviews yet</span>');
+            const unratedSpan = document.createElement('span');
+            unratedSpan.textContent = 'New \u00b7 No reviews yet';
+            frag.appendChild(unratedSpan);
         }
-        if (typeof restaurant.distance === 'number') {
-            metaParts.push(restaurant.distance.toFixed(1) + ' km');
+
+        let distanceStr = '';
+        if (typeof restaurant.distance === 'number' && Number.isFinite(restaurant.distance)) {
+            distanceStr = restaurant.distance.toFixed(1) + ' km';
         } else if (typeof restaurant.distance === 'string' && restaurant.distance.trim()) {
-            metaParts.push(restaurant.distance.trim());
+            distanceStr = restaurant.distance.trim();
         }
-        metaEl.innerHTML = metaParts.join(' &bull; ');
+        if (distanceStr) {
+            frag.appendChild(document.createTextNode(' \u2022 ' + distanceStr + ' '));
+            const estSpan = document.createElement('span');
+            estSpan.className = 'text-[10px] opacity-75';
+            estSpan.textContent = '(Est.)';
+            frag.appendChild(estSpan);
+        }
+        metaEl.appendChild(frag);
     }
 
     const heroImg = document.querySelector('[data-detail="hero-image"]');
     if (heroImg) {
         heroImg.setAttribute('aria-label', restaurant.name + ' exterior view');
-        const heroPath = restaurant.hero_image || restaurant.image;
-        if (heroPath) {
-            heroImg.style.backgroundImage = 'url("' + getAssetPath(heroPath) + '")';
+        const safeHeroPath = sanitizeDetailAssetUrl(restaurant.hero_image || restaurant.image);
+        if (safeHeroPath) {
+            heroImg.style.backgroundImage = 'url("' + safeHeroPath.replace(/"/g, '%22') + '")';
             heroImg.style.backgroundSize = 'cover';
             heroImg.style.backgroundPosition = 'center';
             heroImg.style.backgroundRepeat = 'no-repeat';
@@ -6150,9 +6755,9 @@ function renderRestaurantContent(restaurant, main) {
     const aboutContent = document.querySelector('[data-detail="about-content"]') || (descEl ? descEl.parentElement : null);
     const aboutEmpty = document.querySelector('[data-detail="about-empty"]');
 
-    if (restaurant.description && restaurant.description.trim().length > 0) {
+    if (typeof restaurant.description === 'string' && restaurant.description.trim().length > 0) {
         if (descEl) {
-            descEl.textContent = restaurant.description;
+            descEl.textContent = restaurant.description.trim();
             descEl.style.display = '';
         }
         if (descLongEl) descLongEl.style.display = 'none';
@@ -6169,14 +6774,30 @@ function renderRestaurantContent(restaurant, main) {
         if (descLongEl) descLongEl.style.display = 'none';
         if (aboutContent) aboutContent.style.display = 'none';
         if (aboutEmpty) {
-            aboutEmpty.style.display = 'block';
+            aboutEmpty.style.display = 'flex';
             aboutEmpty.removeAttribute('aria-hidden');
+        }
+    }
+
+    const checkinBtn = document.querySelector('[data-detail="checkin-btn"]') || document.querySelector('.restaurant-actions .btn-quest-checkin');
+    if (checkinBtn) {
+        if (String(restaurant.id).startsWith('geo-')) {
+            checkinBtn.style.display = 'none';
+            checkinBtn.setAttribute('aria-hidden', 'true');
+        } else {
+            checkinBtn.style.display = '';
+            checkinBtn.removeAttribute('aria-hidden');
+            checkinBtn.setAttribute('data-checkin-restaurant', restaurant.id);
+            checkinBtn.setAttribute('data-restaurant-name', restaurant.name);
         }
     }
 
     const saveBtn = document.querySelector('[data-detail="save-btn"]');
     if (saveBtn) {
+        saveBtn.style.display = '';
+        saveBtn.removeAttribute('aria-hidden');
         saveBtn.dataset.restaurantId = restaurant.id;
+        saveBtn.dataset.restaurantName = restaurant.name;
         syncFavoriteButton(saveBtn, restaurant);
     }
 
@@ -6187,16 +6808,93 @@ function renderRestaurantContent(restaurant, main) {
     renderRestaurantLocation(restaurant);
     renderRestaurantHours(restaurant);
     renderRestaurantReservationCTA(restaurant);
+    syncDetailQuestVisit(restaurant);
+}
+
+function scheduleDetailCatalogReconciliation() {
+    const readyPromise = getCatalogReady();
+    if (!readyPromise || typeof readyPromise.then !== 'function') return;
+    if (boundDetailCatalogPromises && boundDetailCatalogPromises.has(readyPromise)) return;
+    if (boundDetailCatalogPromises) boundDetailCatalogPromises.add(readyPromise);
+    readyPromise.then(() => {
+        refreshDetailAfterCatalogHydration();
+    });
+}
+
+function applyResolvedDetailFallbackState(main, resolved, singleOutcome = null) {
+    const catalogStatus = getCatalogStatus();
+    const catalogSource = getCatalogSource();
+    const isSsrShell = Boolean(main && main.dataset && main.dataset.detailMode === 'ssr');
+    const nameEl = document.querySelector('[data-detail="name"]');
+    const ssrMatchesCanonicalName = Boolean(resolved && nameEl && nameEl.textContent.trim() === resolved.name);
+
+    if (resolved) {
+        if (isSsrShell && catalogSource !== 'laravel' && ssrMatchesCanonicalName) {
+            bindDetailSsrInteractions(resolved);
+            return resolved;
+        }
+        renderRestaurantContent(resolved, main);
+        return resolved;
+    }
+
+    if (catalogStatus === 'error' || catalogSource !== 'laravel' || (singleOutcome && singleOutcome.status === 'error')) {
+        showRestaurantError(
+            main,
+            'We are unable to reach the live restaurant catalog service right now. Please try again later or return to Explore.'
+        );
+        return null;
+    }
+
+    showRestaurantNotFound(main);
+    return null;
+}
+
+async function refreshDetailAfterCatalogHydration() {
+    if (typeof document === 'undefined') return undefined;
+    const nameEl = document.querySelector('[data-detail="name"]');
+    if (!nameEl) return undefined;
+
+    const main = document.getElementById('main-content');
+    const params = new URLSearchParams(window.location.search);
+    const rawId = params.get('id');
+    const id = rawId ? rawId.trim() : '';
+
+    if (!id || id.startsWith('geo-')) return undefined;
+
+    const catalogSource = getCatalogSource();
+    let resolved = getRestaurantById(id);
+    let singleOutcome = null;
+
+    if (!resolved && catalogSource === 'laravel' && getCatalogStatus() === 'ready') {
+        if (activeDetailController) {
+            activeDetailController.abort();
+            activeDetailController = null;
+        }
+        activeDetailController = new AbortController();
+        const signal = activeDetailController.signal;
+        try {
+            singleOutcome = await fetchSingleRestaurantFallback(id, signal);
+            if (signal.aborted) return undefined;
+            resolved = singleOutcome && singleOutcome.status === 'found' ? singleOutcome.restaurant : null;
+        } catch (err) {
+            if (err && err.name === 'AbortError') return undefined;
+            singleOutcome = { restaurant: null, status: 'error', error: (err && err.message) || 'LOOKUP_ERROR' };
+            resolved = null;
+        }
+    }
+
+    return applyResolvedDetailFallbackState(main, resolved, singleOutcome);
 }
 
 function initRestaurantDetail() {
-    // Guard: only run on restaurant.html pages (identified by data-detail hook)
+    // Guard: only run on restaurant detail pages (identified by data-detail hook)
     const nameEl = document.querySelector('[data-detail="name"]');
     if (!nameEl) return;
 
     const main = document.getElementById('main-content');
     const params = new URLSearchParams(window.location.search);
-    const id = params.get('id');
+    const rawId = params.get('id');
+    const id = rawId ? rawId.trim() : '';
 
     // Clean up any previous not-found or error notice
     if (main) {
@@ -6204,55 +6902,13 @@ function initRestaurantDetail() {
         if (existingNotice) existingNotice.remove();
     }
 
-    if (!id || !id.trim()) {
+    if (!id) {
         showRestaurantNotFound(main);
         return;
     }
 
-    // 1. Check if ID matches a canonical local restaurant
-    const canonicalRestaurant = getRestaurantById(id);
-    if (canonicalRestaurant) {
-        const isServerRendered = nameEl.textContent.trim() === canonicalRestaurant.name;
-        if (isServerRendered) {
-            const saveBtn = document.querySelector('[data-detail="save-btn"]');
-            if (saveBtn) {
-                saveBtn.dataset.restaurantId = canonicalRestaurant.id;
-                syncFavoriteButton(saveBtn, canonicalRestaurant);
-            }
-            initRestaurantGallery();
-            const locationMap = document.querySelector('[data-detail="location-map"]');
-            if (locationMap && isValidRestaurantCoordinate(canonicalRestaurant.latitude, canonicalRestaurant.longitude)) {
-                initLazyRestaurantMap({
-                    container: locationMap,
-                    latitude: canonicalRestaurant.latitude,
-                    longitude: canonicalRestaurant.longitude,
-                    name: canonicalRestaurant.name,
-                    address: getRestaurantLocation(canonicalRestaurant)
-                });
-            }
-            const pillsList = document.querySelector('[data-detail="menu-category-pills"]');
-            if (pillsList && !pillsList.dataset.ssrPillsBound) {
-                pillsList.dataset.ssrPillsBound = 'true';
-                pillsList.addEventListener('click', (e) => {
-                    const pill = e.target.closest('.menu-category-pill');
-                    if (!pill) return;
-                    pillsList.querySelectorAll('.menu-category-pill').forEach(p => {
-                        p.classList.remove('is-active');
-                        p.removeAttribute('aria-current');
-                    });
-                    pill.classList.add('is-active');
-                    pill.setAttribute('aria-current', 'location');
-                });
-            }
-            return;
-        }
-        renderRestaurantContent(canonicalRestaurant, main);
-        return;
-    }
-
-    // 2. Check if ID is an external Geoapify place
+    // Preserve Geoapify geo- restaurant lookup without waiting for catalog hydration
     if (id.startsWith('geo-')) {
-        // Abort previous pending request if any to avoid race conditions
         if (activeDetailController) {
             activeDetailController.abort();
             activeDetailController = null;
@@ -6260,7 +6916,7 @@ function initRestaurantDetail() {
         activeDetailController = new AbortController();
         const signal = activeDetailController.signal;
 
-        renderRestaurantLoading(main);
+        renderRestaurantLoading(main, true);
 
         fetchGeoapifyPlaceDetails(id, signal)
             .then(res => {
@@ -6280,8 +6936,41 @@ function initRestaurantDetail() {
         return;
     }
 
-    // 3. Unknown ID
-    showRestaurantNotFound(main);
+    const catalogStatus = getCatalogStatus();
+    const catalogSource = getCatalogSource();
+    const isSsrShell = Boolean(main && main.dataset && main.dataset.detailMode === 'ssr');
+    const restaurant = getRestaurantById(id);
+
+    if (restaurant) {
+        if (isSsrShell && nameEl.textContent.trim() === restaurant.name && (catalogStatus === 'initial' || catalogStatus === 'loading' || catalogSource !== 'laravel')) {
+            bindDetailSsrInteractions(restaurant);
+            if (catalogStatus === 'initial' || catalogStatus === 'loading') {
+                scheduleDetailCatalogReconciliation();
+            }
+            return;
+        }
+        renderRestaurantContent(restaurant, main);
+        if (catalogStatus === 'initial' || catalogStatus === 'loading') {
+            scheduleDetailCatalogReconciliation();
+        }
+        return;
+    }
+
+    // Do not render Not Found prematurely while Catalog Store is initial or loading
+    if (catalogStatus === 'initial' || catalogStatus === 'loading') {
+        renderRestaurantLoading(main, false);
+        scheduleDetailCatalogReconciliation();
+        return;
+    }
+
+    // If Laravel catalog already settled without this slug/ID, attempt single-record lookup once cleanly
+    if (catalogSource === 'laravel' && catalogStatus === 'ready') {
+        renderRestaurantLoading(main, false);
+        refreshDetailAfterCatalogHydration();
+        return;
+    }
+
+    applyResolvedDetailFallbackState(main, null, null);
 }
 
 // ==========================================
@@ -7730,12 +8419,18 @@ function refreshHomeAfterCatalogHydration() {
 function initBiteMap() {
     const catalogPromise = hydrateRestaurantCatalog();
     if (catalogPromise && typeof catalogPromise.then === 'function') {
-        catalogPromise.then(() => {
+        if (typeof boundDetailCatalogPromises !== 'undefined' && boundDetailCatalogPromises) {
+            boundDetailCatalogPromises.add(catalogPromise);
+        }
+        catalogPromise.then(async () => {
             if (typeof refreshHomeAfterCatalogHydration === 'function') {
                 refreshHomeAfterCatalogHydration();
             }
             if (typeof refreshExploreAfterCatalogHydration === 'function') {
                 refreshExploreAfterCatalogHydration({ preservePageLimit: true });
+            }
+            if (typeof refreshDetailAfterCatalogHydration === 'function') {
+                await refreshDetailAfterCatalogHydration();
             }
             if (typeof document !== 'undefined') {
                 refreshAllFavoriteButtons();
