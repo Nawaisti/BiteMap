@@ -1372,6 +1372,42 @@ function getRestaurantHours(restaurant) {
 }
 
 /**
+ * Computes structured today open-status metadata from verified operating hours.
+ * Returns null when opening hours are absent or unparseable (never invents status).
+ * @param {object} restaurant
+ * @param {Date} [now]
+ * @returns {{ isOpen: boolean, is24h: boolean, label: string }|null}
+ */
+function getRestaurantTodayStatus(restaurant, now = new Date()) {
+    const hours = getRestaurantHours(restaurant);
+    if (!hours) return null;
+    const days = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+    const dayName = days[now.getDay()];
+    const todayHoursStr = hours[dayName];
+    if (!todayHoursStr || typeof todayHoursStr !== 'string') return null;
+
+    if (/24\s*(jam|hours?)/i.test(todayHoursStr) || todayHoursStr.includes('00:00 – 24:00') || todayHoursStr.includes('00:00 - 24:00')) {
+        return { isOpen: true, is24h: true, label: 'Open 24 hours' };
+    }
+
+    const timeMatch = todayHoursStr.match(/(\d{1,2}):(\d{2})\s*[–—-]\s*(\d{1,2}):(\d{2})/);
+    if (!timeMatch) return null;
+
+    const currentMins = now.getHours() * 60 + now.getMinutes();
+    const openMins = parseInt(timeMatch[1], 10) * 60 + parseInt(timeMatch[2], 10);
+    const closeMins = parseInt(timeMatch[3], 10) * 60 + parseInt(timeMatch[4], 10);
+    const isOpen = closeMins < openMins
+        ? (currentMins >= openMins || currentMins < closeMins)
+        : (currentMins >= openMins && currentMins < closeMins);
+
+    return {
+        isOpen,
+        is24h: false,
+        label: isOpen ? 'Open now' : 'Closed',
+    };
+}
+
+/**
  * Determines whether a restaurant is currently open based on verified operating hours.
  * Safely handles missing, invalid, or closed schedules.
  * @param {object} restaurant
@@ -1379,19 +1415,8 @@ function getRestaurantHours(restaurant) {
  * @returns {boolean}
  */
 function isRestaurantOpenNow(restaurant, now = new Date()) {
-    const hours = getRestaurantHours(restaurant);
-    if (!hours) return false;
-    const days = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
-    const dayName = days[now.getDay()];
-    const todayHoursStr = hours[dayName];
-    if (!todayHoursStr || typeof todayHoursStr !== 'string') return false;
-    if (/24\s*(jam|hours?)/i.test(todayHoursStr)) return true;
-    const timeMatch = todayHoursStr.match(/(\d{1,2}):(\d{2})\s*[–-]\s*(\d{1,2}):(\d{2})/);
-    if (!timeMatch) return false;
-    const currentMins = now.getHours() * 60 + now.getMinutes();
-    const openMins = parseInt(timeMatch[1], 10) * 60 + parseInt(timeMatch[2], 10);
-    const closeMins = parseInt(timeMatch[3], 10) * 60 + parseInt(timeMatch[4], 10);
-    return currentMins >= openMins && currentMins < closeMins;
+    const status = getRestaurantTodayStatus(restaurant, now);
+    return Boolean(status && status.isOpen);
 }
 
 /**
@@ -1597,6 +1622,32 @@ function $$(selector, parent = document) {
     return [...parent.querySelectorAll(selector)];
 }
 
+/**
+ * Escapes HTML special characters for safe template & Leaflet popup rendering.
+ * @param {string} str
+ * @returns {string}
+ */
+function escapeMapHtml(str) {
+    if (!str || typeof str !== 'string') return '';
+    return str
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#039;');
+}
+
+/**
+ * Resolves the card grid or rail container inside a Home discovery section.
+ * Supports both legacy `.content-rail` and current `.grid` Home layouts.
+ * @param {HTMLElement|null} section
+ * @returns {HTMLElement|null}
+ */
+function resolveHomeSectionContainer(section) {
+    if (!section || typeof section.querySelector !== 'function') return null;
+    return section.querySelector('.content-rail') || section.querySelector('.grid');
+}
+
 // ==========================================
 // Page Detection
 // ==========================================
@@ -1680,24 +1731,135 @@ function getPageExtension() {
 }
 
 // ==========================================
+// Home Canonical Ordering & Atlas Stop Metadata
+// ==========================================
+
+const CANONICAL_ATLAS_STOPS = {
+    'okiru-ramen': { order: 1, code: 'STOP 01' },
+    'dialogi-signature-malang': { order: 2, code: 'STOP 02' },
+    'burger-king-ijen-besar-malang': { order: 3, code: 'STOP 03' },
+};
+
+/**
+ * Resolves numeric Atlas stop order when defined via API/model metadata
+ * or the canonical Malang trail fallback. Returns null when unset.
+ * @param {object|null} restaurant
+ * @returns {number|null}
+ */
+function getAtlasStopOrder(restaurant) {
+    if (!restaurant || typeof restaurant !== 'object') return null;
+    if (restaurant.atlas_stop_order !== undefined && restaurant.atlas_stop_order !== null && restaurant.atlas_stop_order !== '') {
+        const parsed = Number(restaurant.atlas_stop_order);
+        if (Number.isFinite(parsed) && parsed > 0) {
+            return Math.trunc(parsed);
+        }
+    }
+    if (typeof restaurant.atlas_stop_code === 'string' && restaurant.atlas_stop_code.trim()) {
+        const match = restaurant.atlas_stop_code.trim().match(/(\d+)/);
+        if (match) {
+            const parsed = Number(match[1]);
+            if (Number.isFinite(parsed) && parsed > 0) {
+                return Math.trunc(parsed);
+            }
+        }
+    }
+    const slug = String(restaurant.slug || restaurant.id || '').trim();
+    if (slug && Object.prototype.hasOwnProperty.call(CANONICAL_ATLAS_STOPS, slug)) {
+        return CANONICAL_ATLAS_STOPS[slug].order;
+    }
+    return null;
+}
+
+/**
+ * Resolves the Atlas stop badge code (e.g. 'STOP 01') without fabricating
+ * STOP metadata for restaurants that do not define an Atlas stop.
+ * @param {object|null} restaurant
+ * @returns {string}
+ */
+function getAtlasStopCode(restaurant) {
+    if (!restaurant || typeof restaurant !== 'object') return '';
+    if (typeof restaurant.atlas_stop_code === 'string' && restaurant.atlas_stop_code.trim()) {
+        return restaurant.atlas_stop_code.trim().toUpperCase();
+    }
+    const order = getAtlasStopOrder(restaurant);
+    if (order !== null) {
+        return 'STOP ' + String(order).padStart(2, '0');
+    }
+    const slug = String(restaurant.slug || restaurant.id || '').trim();
+    if (slug && Object.prototype.hasOwnProperty.call(CANONICAL_ATLAS_STOPS, slug)) {
+        return CANONICAL_ATLAS_STOPS[slug].code;
+    }
+    return '';
+}
+
+/**
+ * Deduplicates a list of restaurant records by canonical slug/ID while preserving order.
+ * @param {Array<object>} restaurants
+ * @returns {Array<object>}
+ */
+function deduplicateRestaurantsById(restaurants) {
+    if (!Array.isArray(restaurants)) return [];
+    const seen = new Set();
+    const unique = [];
+    restaurants.forEach(restaurant => {
+        if (!restaurant || typeof restaurant !== 'object') return;
+        const key = String(restaurant.id || restaurant.slug || '').trim();
+        if (!key || seen.has(key)) return;
+        seen.add(key);
+        unique.push(restaurant);
+    });
+    return unique;
+}
+
+/**
+ * Orders restaurants for Home discovery so canonical STOP 01 -> 02 -> 03 trails
+ * appear first, followed by numbered stops and newly created catalog additions.
+ * @param {Array<object>} [restaurants]
+ * @returns {Array<object>}
+ */
+function getOrderedHomeRestaurants(restaurants = getRestaurants()) {
+    if (!Array.isArray(restaurants)) return [];
+    return deduplicateRestaurantsById(restaurants)
+        .map((restaurant, index) => ({
+            restaurant,
+            index,
+            order: getAtlasStopOrder(restaurant),
+        }))
+        .sort((a, b) => {
+            if (a.order !== null && b.order !== null) {
+                if (a.order !== b.order) return a.order - b.order;
+                return a.index - b.index;
+            }
+            if (a.order !== null) return -1;
+            if (b.order !== null) return 1;
+            return a.index - b.index;
+        })
+        .map(entry => entry.restaurant);
+}
+
+// ==========================================
 // Dynamic Restaurant Card Rendering
 // ==========================================
 
 /**
  * Creates a single restaurant card DOM element from a data object.
- * Mirrors the exact markup of the existing static cards in explore.html.
+ * Mirrors the exact markup of the existing static cards in home/explore views.
  */
 function createRestaurantCard(restaurant, linkBase = null, isActiveFavorite = null, customDistance = null) {
     if (!linkBase) {
         linkBase = 'restaurant' + getPageExtension();
     }
-    const href = linkBase + '?id=' + encodeURIComponent(restaurant.id);
+    const esc = (typeof escapeMapHtml === 'function') ? escapeMapHtml : (v => String(v || ''));
+    const safeName = esc(restaurant.name || '');
+    const safeId = esc(restaurant.id || '');
+    const safeCategory = esc(restaurant.category || '');
+    const href = esc(linkBase + '?id=' + encodeURIComponent(restaurant.id));
     const article = document.createElement('article');
     article.className = 'restaurant-card group transition-all duration-200';
     article.dataset.id = restaurant.id;
     article.dataset.restaurantId = restaurant.id;
 
-    const ratingHtml = typeof restaurant.rating === 'number'
+    const ratingHtml = (typeof restaurant.rating === 'number' && Number.isFinite(restaurant.rating))
         ? `<span aria-hidden="true">&#9733;</span> ${restaurant.rating.toFixed(1)}`
         : '<span>Verified menu</span>';
 
@@ -1712,49 +1874,53 @@ function createRestaurantCard(restaurant, linkBase = null, isActiveFavorite = nu
 
     const metaParts = [ratingHtml];
     if (distanceText) {
-        metaParts.push(distanceText);
+        metaParts.push(esc(distanceText));
     }
-    if (typeof restaurant.rating === 'number' || distanceText) {
+    if ((typeof restaurant.rating === 'number' && Number.isFinite(restaurant.rating)) || distanceText) {
         metaParts.push('<span class="text-[11px] text-dark/45">Demo/Est.</span>');
     }
     const metaHtml = metaParts.join(' &middot; ');
 
     const isFav = (typeof isActiveFavorite === 'boolean') ? isActiveFavorite : isFavorite(restaurant.id);
     const favClass = isFav ? 'btn-favorite is-active' : 'btn-favorite';
-    const favLabel = isFav ? `Remove ${restaurant.name} from favorites` : `Save ${restaurant.name} to favorites`;
+    const favLabel = esc(isFav ? `Remove ${restaurant.name} from favorites` : `Save ${restaurant.name} to favorites`);
     const favPressed = isFav ? 'true' : 'false';
 
     const cardImg = (restaurant.hero_image || restaurant.image) ? getAssetPath(restaurant.hero_image || restaurant.image) : '';
-    const imgStyle = cardImg ? ` style="background-image: url('${cardImg}'); background-size: cover; background-position: center;"` : '';
+    const imgStyle = cardImg ? ` style="background-image: url('${esc(cardImg)}'); background-size: cover; background-position: center;"` : '';
     if (typeof restaurant.latitude === 'number') article.dataset.lat = String(restaurant.latitude);
     if (typeof restaurant.longitude === 'number') article.dataset.lon = String(restaurant.longitude);
     article.dataset.name = restaurant.name || '';
     article.dataset.category = restaurant.category || '';
 
-    const catText = restaurant.cuisine ? `${restaurant.category} &middot; ${restaurant.cuisine}` : restaurant.category;
+    const catText = restaurant.cuisine ? `${safeCategory} &middot; ${esc(restaurant.cuisine)}` : safeCategory;
+    const todayStatus = (typeof getRestaurantTodayStatus === 'function') ? getRestaurantTodayStatus(restaurant) : null;
+    const statusBadgeHtml = todayStatus
+        ? `<span class="absolute top-3 left-3 inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-white/95 backdrop-blur-xs text-dark shadow-2xs"><span class="w-1.5 h-1.5 rounded-full ${todayStatus.isOpen ? 'bg-[#6F8064]' : 'bg-dark/40'}"></span>${esc(todayStatus.label)}</span>`
+        : '';
     const stopCode = (typeof getAtlasStopCode === 'function') ? getAtlasStopCode(restaurant) : '';
-    const stopBadgeHtml = stopCode ? `<span class="absolute top-3 right-3 inline-flex items-center px-2 py-0.5 rounded text-[10px] font-bold tracking-wider bg-dark/90 backdrop-blur-xs text-white uppercase shadow-2xs">${stopCode}</span>` : '';
+    const stopBadgeHtml = stopCode ? `<span class="absolute top-3 right-3 inline-flex items-center px-2 py-0.5 rounded text-[10px] font-bold tracking-wider bg-dark/90 backdrop-blur-xs text-white uppercase shadow-2xs">${esc(stopCode)}</span>` : '';
 
     article.innerHTML = `<div class="restaurant-card-media relative">
-        <a href="${href}" class="block" aria-label="View ${restaurant.name}" tabindex="-1">
+        <a href="${href}" class="block" aria-label="View ${safeName}" tabindex="-1">
           <div class="restaurant-card-image relative" aria-hidden="true"${imgStyle}>
-            ${stopBadgeHtml}
+            ${statusBadgeHtml}${stopBadgeHtml}
           </div>
         </a>
         <button type="button" class="${favClass}" aria-label="${favLabel}" aria-pressed="${favPressed}"><span aria-hidden="true">&hearts;</span></button>
       </div>
-      <a href="${href}" class="card-link-wrapper" aria-label="View ${restaurant.name}">
+      <a href="${href}" class="card-link-wrapper" aria-label="View ${safeName}">
         <div class="restaurant-card-content">
-          <h3 class="text-lead">${restaurant.name}</h3>
+          <h3 class="text-lead">${safeName}</h3>
           <p class="text-xs text-dark/65 mb-1">${catText}</p>
           <p class="text-meta text-muted">${metaHtml}</p>
         </div>
       </a>
       <div class="px-4 py-2.5 border-t border-dark/8 flex items-center justify-between gap-2">
-        <button type="button" class="btn-focus-map text-xs font-medium text-dark/70 hover:text-terracotta transition-colors cursor-pointer bg-transparent border-0 p-0" data-focus-restaurant="${restaurant.id}" aria-label="Locate ${restaurant.name} on map">
+        <button type="button" class="btn-focus-map text-xs font-medium text-dark/70 hover:text-terracotta transition-colors cursor-pointer bg-transparent border-0 p-0" data-focus-restaurant="${safeId}" aria-label="Locate ${safeName} on map">
           Focus on Map
         </button>
-        <button type="button" class="btn-quest-checkin inline-flex items-center px-2.5 py-1 rounded-full bg-dark/[0.04] hover:bg-terracotta hover:text-white hover:border-terracotta text-dark/80 text-[11px] font-medium transition-colors cursor-pointer border border-dark/12" data-checkin-restaurant="${restaurant.id}" data-restaurant-name="${restaurant.name}">
+        <button type="button" class="btn-quest-checkin inline-flex items-center px-2.5 py-1 rounded-full bg-dark/[0.04] hover:bg-terracotta hover:text-white hover:border-terracotta text-dark/80 text-[11px] font-medium transition-colors cursor-pointer border border-dark/12" data-checkin-restaurant="${safeId}" data-restaurant-name="${safeName}">
           <span>Check In &middot; +25 XP</span>
         </button>
       </div>`;
@@ -1989,33 +2155,50 @@ function renderRailLoading(rail, count = 5) {
 }
 
 /**
+ * Returns a deduplicated copy of restaurants sorted by descending numeric rating.
+ * Safely places restaurants lacking numeric ratings at the end without NaN issues.
+ * @param {Array<object>} restaurants
+ * @returns {Array<object>}
+ */
+function sortRestaurantsByRatingDescending(restaurants) {
+    return deduplicateRestaurantsById(restaurants)
+        .slice()
+        .sort((a, b) => {
+            const ratingA = (typeof a.rating === 'number' && Number.isFinite(a.rating)) ? a.rating : -1;
+            const ratingB = (typeof b.rating === 'number' && Number.isFinite(b.rating)) ? b.rating : -1;
+            return ratingB - ratingA;
+        });
+}
+
+/**
  * Fallback renderer for "Popular Near You" rail.
- * Restores canonical BiteMap discovery cards if API fetch fails or is pending.
+ * Restores active BiteMap discovery cards sorted by rating if external/remote fetch fails.
  * @param {HTMLElement} [rail]
  */
 function renderCanonicalPopularRail(rail) {
     if (!rail) {
         const section = document.querySelector('[aria-labelledby="popular-heading"]');
-        if (section) rail = section.querySelector('.content-rail');
+        if (section) rail = resolveHomeSectionContainer(section);
     }
     if (!rail) return;
 
-    const all = getRestaurants();
-    const subset = [...all].sort((a, b) => b.rating - a.rating).slice(0, 5);
+    const subset = sortRestaurantsByRatingDescending(getRestaurants()).slice(0, 5);
     const fragment = document.createDocumentFragment();
     const linkBase = 'pages/restaurant' + getPageExtension();
     subset.forEach(r => fragment.appendChild(createRestaurantCard(r, linkBase)));
     rail.innerHTML = '';
     rail.appendChild(fragment);
     initFavorites(rail);
+    if (typeof renderQuestUI === 'function') {
+        renderQuestUI();
+    }
 }
 
 /**
- * Fetches discovery places from Geoapify Places API for the "Popular Near You" rail.
- * Uses native fetch(), validates HTTP response status, parses GeoJSON FeatureCollection,
- * normalizes place features, and renders them into the rail.
- * Supports custom coordinates (e.g. from user geolocation) or defaults to Central Jakarta demo coords.
- * On error or unauthenticated placeholder key, falls back gracefully to canonical data.
+ * Fetches discovery places from Geoapify Places API for the "Popular Near You" rail,
+ * or hydrates from the centralized Catalog Store (Laravel -> Legacy API -> JSON -> static)
+ * when Geoapify API key is not configured.
+ * Preserves top-5 descending rating sorting and existing card presentation.
  * @param {HTMLElement} rail
  * @param {{ lon?: number, lat?: number, longitude?: number, latitude?: number, radius?: number }|null} [coords=null]
  * @returns {Promise<number>} Number of places rendered
@@ -2026,31 +2209,27 @@ async function fetchPopularNearYou(rail, coords = null) {
     // 1. Show loading skeleton cards while request is in flight
     renderRailLoading(rail);
 
-    // Zero-cost local REST API path when Geoapify API key is not configured
+    // Zero-cost Catalog Store path (Laravel primary with legacy/static fallbacks) when Geoapify API key is not configured
     const hasGeoKey = Boolean(GEOAPIFY_API_KEY && GEOAPIFY_API_KEY !== 'YOUR_API_KEY');
     if (!hasGeoKey) {
         try {
-            const apiUrl = getAssetPath('api/restaurants.php') + '?sort=Rating';
-            let res = await fetch(apiUrl);
-            if (!res.ok) {
-                res = await fetch(getAssetPath('api/restaurants.json'));
-            }
-            if (!res.ok) {
-                throw new Error(`BiteMap API responded with status ${res.status}`);
-            }
-            const payload = await res.json();
-            const items = Array.isArray(payload.data) ? payload.data : [];
+            const hydrated = await hydrateRestaurantCatalog();
+            const items = sortRestaurantsByRatingDescending(Array.isArray(hydrated) ? hydrated : getRestaurants());
             if (items.length === 0) {
                 renderNearbyEmptyState(rail);
                 return 0;
             }
+            const topItems = items.slice(0, 5);
             const linkBase = 'pages/restaurant' + getPageExtension();
             const fragment = document.createDocumentFragment();
-            items.slice(0, 5).forEach(r => fragment.appendChild(createRestaurantCard(r, linkBase)));
+            topItems.forEach(r => fragment.appendChild(createRestaurantCard(r, linkBase)));
             rail.innerHTML = '';
             rail.appendChild(fragment);
             initFavorites(rail);
-            return items.length;
+            if (typeof renderQuestUI === 'function') {
+                renderQuestUI();
+            }
+            return topItems.length;
         } catch (localErr) {
             renderCanonicalPopularRail(rail);
             throw localErr;
@@ -3001,12 +3180,19 @@ if (typeof window !== 'undefined') {
         fetchGeoapifyPlacesSearch,
         getRestaurants,
         getRestaurantById,
+        getOrderedHomeRestaurants,
+        getAtlasStopOrder,
+        getAtlasStopCode,
+        getRestaurantTodayStatus,
         hydrateRestaurantCatalog,
         getCatalogStatus,
         getCatalogSource,
         getCatalogError,
         getCatalogReady,
         resolveCatalogApiUrl,
+        renderHomepageRails,
+        refreshHomeAfterCatalogHydration,
+        getActiveHomeDiscoveryMap: () => (typeof activeHomeDiscoveryMap !== 'undefined' ? activeHomeDiscoveryMap : null),
         isValidFavoriteId,
         isFavorite,
         toggleFavorite,
@@ -3036,23 +3222,26 @@ if (typeof window !== 'undefined') {
 }
 
 /**
- * Renders up to 5 cards per homepage rail from BITEMAP_RESTAURANTS.
- * Each rail uses a derived subset — never a second hard-coded dataset.
- * linkBase uses pages/ prefix because index.html is at root level.
+ * Renders up to 5 cards per homepage discovery section/rail from the active Catalog Store.
+ * Preserves canonical STOP 01 -> STOP 02 -> STOP 03 ordering first, prevents duplicate cards,
+ * and supports post-hydration refreshing (`force: true`).
+ * @param {{ force?: boolean }} [options]
  */
-function renderHomepageRails() {
-    const all = getRestaurants();
+function renderHomepageRails(options = {}) {
+    const force = Boolean(options && options.force);
+    const all = deduplicateRestaurantsById(getOrderedHomeRestaurants(getRestaurants()));
     const MAX = 5;
     const linkBase = 'pages/restaurant' + getPageExtension();
 
-    function fillRail(sectionId, filterFn, sortFn) {
+    function fillRail(sectionId, filterFn, sortFn, preserveIfEmpty = false) {
         const section = document.querySelector('[aria-labelledby="' + sectionId + '"]');
         if (!section) return;
-        const rail = section.querySelector('.content-rail');
+        const rail = resolveHomeSectionContainer(section);
         if (!rail) return;
 
-        // If PHP SSR already rendered restaurant cards in this rail, preserve them and bind favorites
-        if (rail.querySelectorAll('.restaurant-card').length > 0) {
+        const existingCards = rail.querySelectorAll('.restaurant-card');
+        // On initial synchronous render, preserve SSR cards cleanly without layout flash and bind favorites
+        if (!force && existingCards.length > 0) {
             initFavorites(rail);
             return;
         }
@@ -3060,6 +3249,11 @@ function renderHomepageRails() {
         let subset = filterFn ? all.filter(filterFn) : [...all];
         if (sortFn) subset = subset.sort(sortFn);
         subset = subset.slice(0, MAX);
+
+        if (force && subset.length === 0 && preserveIfEmpty && existingCards.length > 0) {
+            initFavorites(rail);
+            return;
+        }
 
         rail.innerHTML = '';
         if (subset.length === 0) {
@@ -3081,14 +3275,12 @@ function renderHomepageRails() {
         initFavorites(rail);
     }
 
-    // Rail 1: "Featured in Malang" — renders canonical restaurants directly
-    fillRail('popular-heading', null, null);
+    // Featured Malang Restaurants — renders active catalog in canonical STOP 01 -> 02 -> 03 order
+    fillRail('popular-heading', null, null, true);
 
-    // Rail 2: "Asian Dining & Specialties" — Okiru Ramen & Dialoogi Signature
-    fillRail('cafe-heading', r => r.category === 'Asian Food' || r.category === 'Restaurant', null);
-
-    // Rail 3: "Late Night & Quick Cravings" — Burger King
-    fillRail('curated-heading', r => r.category === 'Fast Food', null);
+    // Optional legacy homepage category rails (preserved when present in DOM)
+    fillRail('cafe-heading', r => r.category === 'Asian Food' || r.category === 'Restaurant', null, false);
+    fillRail('curated-heading', r => r.category === 'Fast Food', null, false);
 }
 
 // ==========================================
@@ -3167,7 +3359,7 @@ function initNearbyDiscovery() {
     const section = document.querySelector('[aria-labelledby="popular-heading"]');
     if (!section) return;
 
-    const rail = section.querySelector('.content-rail');
+    const rail = resolveHomeSectionContainer(section);
     if (!rail) return;
 
     const sectionActions = section.querySelector('.section-actions');
@@ -3192,11 +3384,6 @@ function initNearbyDiscovery() {
     }
 
     const subtitle = document.getElementById('popular-subtitle');
-
-    // Execute non-blocking initial REST API fetch on homepage so Network tab shows live fetch() activity
-    fetch(getAssetPath('api/restaurants.php') + '?sort=Rating')
-        .then(res => res.ok ? res.json() : null)
-        .catch(() => null);
 
     if (!btnLocation || !rail) return;
 
@@ -4461,21 +4648,6 @@ function renderRestaurantMenu(restaurant) {
 let activeRestaurantMap = null;
 let activeLazyObserver = null;
 let lazyMapStatus = 'idle'; // 'idle' | 'observing' | 'initializing' | 'initialized' | 'failed' | 'destroyed'
-
-/**
- * Escapes HTML characters for safe Leaflet popup rendering.
- * @param {string} str
- * @returns {string}
- */
-function escapeMapHtml(str) {
-    if (!str || typeof str !== 'string') return '';
-    return str
-        .replace(/&/g, '&amp;')
-        .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;')
-        .replace(/"/g, '&quot;')
-        .replace(/'/g, '&#039;');
-}
 
 /**
  * Validates restaurant latitude and longitude coordinates.
@@ -6936,14 +7108,6 @@ function getPrimaryQuestForRestaurant(restaurantId) {
         || CULINARY_QUESTS[0];
 }
 
-function getAtlasStopCode(restaurant) {
-    if (!restaurant) return 'STOP 01';
-    if (restaurant.id === 'okiru-ramen') return 'STOP 01';
-    if (restaurant.id === 'dialogi-signature-malang') return 'STOP 02';
-    if (restaurant.id === 'burger-king-ijen-besar-malang') return 'STOP 03';
-    return 'STOP 01';
-}
-
 function getDistrictName(restaurant) {
     if (restaurant && restaurant.location && restaurant.location.includes('Klojen')) return 'KLOJEN';
     return 'KLOJEN';
@@ -6963,7 +7127,9 @@ function updateSelectedInspector(inspectorEl, restaurant, isHome = false) {
     const detailLink = inspectorEl.querySelector('[data-inspector="detail-link"]');
 
     if (stopEl) {
-        stopEl.textContent = `${getAtlasStopCode(restaurant)} \u00b7 ${getDistrictName(restaurant)}`;
+        const stopCode = getAtlasStopCode(restaurant);
+        const district = getDistrictName(restaurant);
+        stopEl.textContent = stopCode ? `${stopCode} \u00b7 ${district}` : district;
     }
     if (nameEl) nameEl.textContent = restaurant.name;
     if (metaEl) {
@@ -7001,7 +7167,13 @@ function buildMultiMarkerMap(containerId, inspectorId, isHome = false) {
 
     container.innerHTML = '';
     const L = window.L;
-    const restaurants = getRestaurants().filter(r => isValidRestaurantCoordinate(r.latitude, r.longitude));
+
+    function getMapSourceRestaurants() {
+        const list = isHome ? getOrderedHomeRestaurants(getRestaurants()) : getRestaurants();
+        return list.filter(r => isValidRestaurantCoordinate(r.latitude, r.longitude));
+    }
+
+    const restaurants = getMapSourceRestaurants();
     const defaultCenter = restaurants.length > 0 ? [restaurants[0].latitude, restaurants[0].longitude] : [-7.9580, 112.6215];
 
     const map = L.map(container, {
@@ -7025,14 +7197,19 @@ function buildMultiMarkerMap(containerId, inspectorId, isHome = false) {
     const markerLayer = L.layerGroup().addTo(map);
     const inspectorEl = document.getElementById(inspectorId);
     let currentSelectedId = restaurants[0] ? restaurants[0].id : null;
+    let activeCategoryFilter = 'all';
 
     function createPinIcon(restaurant, isSelected) {
         const stopCode = getAtlasStopCode(restaurant);
-        const stopNum = stopCode.replace('STOP ', '');
+        const stopNum = stopCode ? stopCode.replace('STOP ', '') : '';
+        const safeName = escapeMapHtml(restaurant.name || '');
         if (isSelected) {
+            const stopBadge = stopCode
+                ? `<span style="display:inline-block;padding:1px 5px;background:rgba(0,0,0,0.22);border-radius:999px;font-size:9px;font-weight:700;letter-spacing:0.04em;">${escapeMapHtml(stopCode)}</span>`
+                : '';
             return L.divIcon({
                 className: 'bitemap-quest-pin bitemap-quest-pin--selected',
-                html: `<div style="display:inline-flex;align-items:center;gap:6px;padding:3px 10px;border-radius:999px;background:#C85C3A;color:#fff;font-weight:600;font-size:11px;box-shadow:0 3px 12px rgba(200,92,58,0.4);border:2px solid #fff;white-space:nowrap;"><span style="display:inline-block;padding:1px 5px;background:rgba(0,0,0,0.22);border-radius:999px;font-size:9px;font-weight:700;letter-spacing:0.04em;">${stopCode}</span><span>${restaurant.name}</span></div>`,
+                html: `<div style="display:inline-flex;align-items:center;gap:6px;padding:3px 10px;border-radius:999px;background:#C85C3A;color:#fff;font-weight:600;font-size:11px;box-shadow:0 3px 12px rgba(200,92,58,0.4);border:2px solid #fff;white-space:nowrap;">${stopBadge}<span>${safeName}</span></div>`,
                 iconSize: [120, 28],
                 iconAnchor: [60, 14],
                 popupAnchor: [0, -16]
@@ -7040,10 +7217,23 @@ function buildMultiMarkerMap(containerId, inspectorId, isHome = false) {
         }
         return L.divIcon({
             className: 'bitemap-quest-pin',
-            html: `<div style="display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;border-radius:999px;background:#24211D;color:#fff;font-weight:700;font-size:11px;letter-spacing:0.02em;box-shadow:0 2px 8px rgba(36,33,29,0.3);border:2px solid #fff;"><span>${stopNum}</span></div>`,
+            html: `<div style="display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;border-radius:999px;background:#24211D;color:#fff;font-weight:700;font-size:11px;letter-spacing:0.02em;box-shadow:0 2px 8px rgba(36,33,29,0.3);border:2px solid #fff;"><span>${escapeMapHtml(stopNum || '\u2022')}</span></div>`,
             iconSize: [28, 28],
             iconAnchor: [14, 14],
             popupAnchor: [0, -16]
+        });
+    }
+
+    function syncCardHighlights(selectedId, shouldScrollCard = false) {
+        $$('.restaurant-card').forEach(card => {
+            if (selectedId && (card.dataset.id === selectedId || card.dataset.restaurantId === selectedId)) {
+                card.classList.add('ring-2', 'ring-terracotta');
+                if (shouldScrollCard && !isHome) {
+                    card.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+                }
+            } else {
+                card.classList.remove('ring-2', 'ring-terracotta');
+            }
         });
     }
 
@@ -7058,16 +7248,7 @@ function buildMultiMarkerMap(containerId, inspectorId, isHome = false) {
         });
 
         // Highlight matching card in DOM
-        $$('.restaurant-card').forEach(card => {
-            if (card.dataset.id === restaurant.id || card.dataset.restaurantId === restaurant.id) {
-                card.classList.add('ring-2', 'ring-terracotta');
-                if (shouldScrollCard && !isHome) {
-                    card.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-                }
-            } else {
-                card.classList.remove('ring-2', 'ring-terracotta');
-            }
-        });
+        syncCardHighlights(currentSelectedId, shouldScrollCard);
 
         const entry = markersById.get(restaurant.id);
         if (entry && entry.marker) {
@@ -7105,19 +7286,23 @@ function buildMultiMarkerMap(containerId, inspectorId, isHome = false) {
             const detailHref = `${isHome ? 'pages/' : ''}restaurant${ext}?id=${encodeURIComponent(r.id)}`;
             const isSelected = currentSelectedId ? (r.id === currentSelectedId) : (idx === 0);
             const stopCode = getAtlasStopCode(r);
+            const districtName = getDistrictName(r);
+            const popupEyebrow = stopCode
+                ? `${escapeMapHtml(stopCode)} &middot; ${escapeMapHtml(districtName)}`
+                : escapeMapHtml(districtName);
 
             const marker = L.marker([r.latitude, r.longitude], {
                 icon: createPinIcon(r, isSelected),
                 title: r.name
             });
 
-            // Minimal popup: stop code, restaurant name, category, and one primary action
+            // Minimal popup: stop code (when defined), district, restaurant name, category, and one primary action
             marker.bindPopup(`
                 <div style="min-width:175px;font-family:'Poppins',sans-serif;padding:3px 0;">
-                    <div style="font-size:10px;font-weight:700;letter-spacing:0.08em;color:#C85C3A;text-transform:uppercase;margin-bottom:2px;">${stopCode} &middot; ${getDistrictName(r)}</div>
-                    <div style="font-size:13px;font-weight:600;color:#24211D;line-height:1.3;">${r.name}</div>
-                    <div style="font-size:11px;color:rgba(36,33,29,0.65);margin:2px 0 8px;">${r.category}</div>
-                    <a href="${detailHref}" style="display:inline-block;font-size:11px;font-weight:600;color:#C85C3A;text-decoration:none;">View Details &rarr;</a>
+                    <div style="font-size:10px;font-weight:700;letter-spacing:0.08em;color:#C85C3A;text-transform:uppercase;margin-bottom:2px;">${popupEyebrow}</div>
+                    <div style="font-size:13px;font-weight:600;color:#24211D;line-height:1.3;">${escapeMapHtml(r.name || '')}</div>
+                    <div style="font-size:11px;color:rgba(36,33,29,0.65);margin:2px 0 8px;">${escapeMapHtml(r.category || '')}</div>
+                    <a href="${escapeMapHtml(detailHref)}" style="display:inline-block;font-size:11px;font-weight:600;color:#C85C3A;text-decoration:none;">View Details &rarr;</a>
                 </div>
             `);
 
@@ -7137,6 +7322,31 @@ function buildMultiMarkerMap(containerId, inspectorId, isHome = false) {
         }
     }
 
+    function refreshCatalog(categoryOverride = undefined) {
+        if (typeof categoryOverride === 'string') {
+            activeCategoryFilter = categoryOverride || 'all';
+        }
+        const valid = getMapSourceRestaurants();
+        const subset = activeCategoryFilter === 'all'
+            ? valid
+            : valid.filter(r => (r.category || '').toLowerCase() === activeCategoryFilter.toLowerCase());
+
+        const preserved = currentSelectedId ? subset.find(r => r.id === currentSelectedId) : null;
+        const nextSelected = preserved || subset[0] || null;
+        currentSelectedId = nextSelected ? nextSelected.id : null;
+
+        renderMarkers(subset);
+
+        if (nextSelected) {
+            markersById.forEach((entry, id) => {
+                entry.marker.setIcon(createPinIcon(entry.restaurant, id === currentSelectedId));
+            });
+            updateSelectedInspector(inspectorEl, nextSelected, isHome);
+        }
+        syncCardHighlights(currentSelectedId, false);
+        return subset.length;
+    }
+
     renderMarkers(restaurants);
     if (restaurants.length > 0) {
         updateSelectedInspector(inspectorEl, restaurants[0], isHome);
@@ -7149,7 +7359,12 @@ function buildMultiMarkerMap(containerId, inspectorId, isHome = false) {
     return {
         map,
         renderMarkers,
+        refreshCatalog,
         selectRestaurantOnMap,
+        syncCardHighlights,
+        getSelectedRestaurantId: () => currentSelectedId,
+        getMarkerIds: () => Array.from(markersById.keys()),
+        getFilterCategory: () => activeCategoryFilter,
         fitAll: () => {
             const pts = Array.from(markersById.values()).map(entry => entry.marker.getLatLng());
             if (pts.length > 1) {
@@ -7182,12 +7397,15 @@ function initDiscoveryMaps() {
     if (document.getElementById('home-discovery-map') && !activeHomeDiscoveryMap) {
         activeHomeDiscoveryMap = buildMultiMarkerMap('home-discovery-map', 'home-selected-inspector', true);
         const homeResetBtn = document.getElementById('btn-home-reset-map');
-        if (homeResetBtn && activeHomeDiscoveryMap) {
+        if (homeResetBtn && activeHomeDiscoveryMap && !homeResetBtn.dataset.boundReset) {
+            homeResetBtn.dataset.boundReset = 'true';
             homeResetBtn.addEventListener('click', () => activeHomeDiscoveryMap.fitAll());
         }
 
-        // Bind Homepage Map Category Filter Chips
+        // Bind Homepage Map Category Filter Chips once
         $$('.btn-home-map-filter').forEach(btn => {
+            if (btn.dataset.homeFilterBound) return;
+            btn.dataset.homeFilterBound = 'true';
             btn.addEventListener('click', () => {
                 const cat = btn.getAttribute('data-map-category') || 'all';
                 $$('.btn-home-map-filter').forEach(b => {
@@ -7197,11 +7415,13 @@ function initDiscoveryMaps() {
                 btn.classList.add('bg-dark', 'text-white', 'border-dark', 'is-active');
                 btn.classList.remove('bg-white', 'text-dark/75', 'border-dark/12');
 
-                const all = getRestaurants();
-                const subset = cat === 'all' ? all : all.filter(r => (r.category || '').toLowerCase() === cat.toLowerCase());
-                activeHomeDiscoveryMap.renderMarkers(subset);
-                if (subset.length > 0) {
-                    activeHomeDiscoveryMap.selectRestaurantOnMap(subset[0], false, false);
+                const count = activeHomeDiscoveryMap.refreshCatalog(cat);
+                if (count > 0) {
+                    const selectedId = activeHomeDiscoveryMap.getSelectedRestaurantId();
+                    const selectedRest = selectedId ? getRestaurantById(selectedId) : null;
+                    if (selectedRest) {
+                        activeHomeDiscoveryMap.selectRestaurantOnMap(selectedRest, false, false);
+                    }
                 }
             });
         });
@@ -7287,10 +7507,30 @@ function initCulinaryQuestSystem() {
 // Shared Initialization
 // ==========================================
 
+/**
+ * Refreshes Home discovery surfaces (Featured cards, Home Atlas markers/inspector,
+ * and Quest button states) cleanly once async catalog hydration settles.
+ * Leaves non-Home views untouched.
+ */
+function refreshHomeAfterCatalogHydration() {
+    if (typeof document === 'undefined') return;
+    const isRemoteReady = getCatalogStatus() === 'ready';
+    renderHomepageRails({ force: isRemoteReady });
+    if (activeHomeDiscoveryMap && isRemoteReady && typeof activeHomeDiscoveryMap.refreshCatalog === 'function') {
+        activeHomeDiscoveryMap.refreshCatalog();
+    }
+    if (typeof renderQuestUI === 'function') {
+        renderQuestUI();
+    }
+}
+
 function initBiteMap() {
     const catalogPromise = hydrateRestaurantCatalog();
     if (catalogPromise && typeof catalogPromise.then === 'function') {
         catalogPromise.then(() => {
+            if (typeof refreshHomeAfterCatalogHydration === 'function') {
+                refreshHomeAfterCatalogHydration();
+            }
             if (typeof document !== 'undefined') {
                 refreshAllFavoriteButtons();
                 renderDashboardFavoritesGrid();
