@@ -2,7 +2,9 @@
 
 namespace App\Providers;
 
+use App\Models\Reservation;
 use App\Models\Restaurant;
+use App\Policies\ReservationPolicy;
 use App\Policies\RestaurantPolicy;
 use Illuminate\Cache\RateLimiting\Limit;
 use Illuminate\Http\Request;
@@ -27,6 +29,7 @@ class AppServiceProvider extends ServiceProvider
     public function boot(): void
     {
         Gate::policy(Restaurant::class, RestaurantPolicy::class);
+        Gate::policy(Reservation::class, ReservationPolicy::class);
 
         $rateLimitResponse = static fn () => response()->json([
             'status' => 'error',
@@ -93,6 +96,22 @@ class AppServiceProvider extends ServiceProvider
             return Limit::perMinute(5)
                 ->by($request->ip())
                 ->response($authRateLimitResponse);
+        });
+
+        RateLimiter::for('admin-reservations-read', function (Request $request) use ($rateLimitResponse) {
+            $key = $request->user() !== null ? 'user:' . $request->user()->id : $request->ip();
+
+            return Limit::perMinute(60)
+                ->by($key)
+                ->response($rateLimitResponse);
+        });
+
+        RateLimiter::for('admin-reservations-write', function (Request $request) use ($rateLimitResponse) {
+            $key = $request->user() !== null ? 'user:' . $request->user()->id : $request->ip();
+
+            return Limit::perMinute(30)
+                ->by($key)
+                ->response($rateLimitResponse);
         });
     }
 

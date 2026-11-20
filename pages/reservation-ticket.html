@@ -126,8 +126,8 @@
                 <dd class="text-sm text-dark mt-0.5" data-detail="ticket-notes">—</dd>
               </div>
               <div class="ticket-detail-item sm:col-span-2" data-detail="ticket-cancel-item" style="display: none;">
-                <dt class="text-small text-muted text-xs sm:text-sm text-dark/65">Cancellation</dt>
-                <dd class="text-sm text-dark mt-0.5" data-detail="ticket-cancel-info">—</dd>
+                <dt class="text-small text-muted text-xs sm:text-sm text-dark/65" data-detail="ticket-status-detail-label">Cancellation</dt>
+                <dd class="text-sm text-dark mt-0.5" data-detail="ticket-cancel-info">&mdash;</dd>
               </div>
             </dl>
 
@@ -157,6 +157,7 @@
           <!-- Secondary Actions -->
           <div class="ticket-actions flex flex-col gap-3 w-full max-w-[320px] print:hidden" role="group" aria-label="Ticket actions">
             <button type="button" class="btn btn-outline btn-cancel-ticket inline-flex items-center justify-center gap-2 py-3 px-6 border-2 border-terracotta rounded-full text-sm font-semibold text-terracotta bg-transparent hover:bg-terracotta hover:text-white focus-visible:bg-terracotta focus-visible:text-white transition-colors duration-250 whitespace-nowrap cursor-pointer w-full" data-detail="ticket-cancel-btn" data-action="cancel-reservation" style="width: 100%; justify-content: center; display: none;">Cancel Reservation</button>
+            <button type="button" class="btn btn-outline inline-flex items-center justify-center gap-2 py-3 px-6 border-2 border-dark rounded-full text-sm font-semibold text-dark bg-transparent hover:bg-dark hover:text-white focus-visible:bg-dark focus-visible:text-white transition-colors duration-250 whitespace-nowrap cursor-pointer w-full" data-detail="ticket-refresh-btn" style="width: 100%; justify-content: center;">Refresh Status</button>
             <button type="button" class="btn btn-outline btn-print-ticket inline-flex items-center justify-center gap-2 py-3 px-6 border-2 border-dark rounded-full text-sm font-semibold text-dark bg-transparent hover:bg-dark hover:text-white focus-visible:bg-dark focus-visible:text-white transition-colors duration-250 whitespace-nowrap cursor-pointer w-full" aria-label="Print reservation ticket" style="width: 100%; justify-content: center;">Print Ticket</button>
             <a href="restaurant.html" class="btn btn-primary inline-flex items-center justify-center gap-2 py-3 px-6 border-2 border-terracotta rounded-full text-sm font-semibold text-white bg-terracotta hover:bg-[#B25132] hover:border-[#B25132] focus-visible:bg-[#B25132] focus-visible:border-[#B25132] transition-colors duration-250 whitespace-nowrap cursor-pointer w-full" data-detail="ticket-view-restaurant" style="width: 100%; justify-content: center;">View Restaurant</a>
             <a href="explore.html" class="btn btn-outline inline-flex items-center justify-center gap-2 py-3 px-6 border-2 border-dark rounded-full text-sm font-semibold text-dark bg-transparent hover:bg-dark hover:text-white focus-visible:bg-dark focus-visible:text-white transition-colors duration-250 whitespace-nowrap cursor-pointer w-full" style="width: 100%; justify-content: center;">Back to Explore</a>

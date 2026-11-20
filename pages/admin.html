@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <meta name="description" content="BiteMap Restaurant Staff Portal &mdash; manage your restaurant, menu, and reservations." />
-  <title>Restaurant Dashboard &mdash; BiteMap Staff</title>
+  <meta name="description" content="BiteMap Staff &amp; Admin Portal &mdash; manage live restaurant reservations and lifecycle status." />
+  <title>Reservation Operations &mdash; BiteMap Portal</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600;700&display=swap" rel="stylesheet" />
@@ -17,146 +17,260 @@
   <!-- ===== ADMIN SHELL ===== -->
   <div class="admin-layout min-h-screen grid grid-cols-1 lg:grid-cols-[240px_1fr]">
 
-    <!-- Admin Sidebar -->
-    <aside class="admin-sidebar p-6 border-b lg:border-b-0 lg:border-r border-dark/15 flex flex-col gap-6 bg-cream" aria-label="Staff navigation">
-      <!-- Sidebar brand / logo mark -->
-      <header class="admin-brand" aria-label="BiteMap Staff Portal">
+    <!-- Sidebar -->
+    <aside class="admin-sidebar p-6 border-b lg:border-b-0 lg:border-r border-dark/15 flex flex-col gap-6 bg-cream" aria-label="Operations navigation">
+      <header class="admin-brand" aria-label="BiteMap Operations Portal">
         <a href="../index.html" class="inline-flex items-baseline gap-2 text-dark no-underline">
           <span class="logo-text text-xl font-bold tracking-[0.08em] text-dark">BITEMAP</span>
-          <span class="admin-label text-xs font-medium text-dark/65">Staff</span>
+          <span class="admin-label text-xs font-medium text-dark/65" data-admin="sidebar-role">Portal</span>
         </a>
       </header>
 
-      <nav class="admin-nav" aria-label="Staff menu">
+      <nav class="admin-nav" aria-label="Portal menu">
         <ul role="list" class="flex flex-col gap-2 list-none p-0 m-0">
           <li><a href="#overview" aria-current="page" class="block py-2 px-3 rounded-lg text-sm font-medium transition-colors duration-150 aria-[current=page]:bg-terracotta aria-[current=page]:text-white text-dark hover:text-terracotta aria-[current=page]:hover:text-white">Overview</a></li>
-          <li><a href="#restaurant" class="block py-2 px-3 rounded-lg text-sm font-medium transition-colors duration-150 text-dark hover:text-terracotta">Restaurant</a></li>
-          <li><a href="#menu" class="block py-2 px-3 rounded-lg text-sm font-medium transition-colors duration-150 text-dark hover:text-terracotta">Menu</a></li>
-          <li><a href="#tables" class="block py-2 px-3 rounded-lg text-sm font-medium transition-colors duration-150 text-dark hover:text-terracotta">Tables</a></li>
-          <li><a href="#reservations" class="block py-2 px-3 rounded-lg text-sm font-medium transition-colors duration-150 text-dark hover:text-terracotta">Reservations</a></li>
-          <li><a href="#check-in" class="block py-2 px-3 rounded-lg text-sm font-medium transition-colors duration-150 text-dark hover:text-terracotta">Check-in</a></li>
+          <li><a href="#reservations-queue" class="block py-2 px-3 rounded-lg text-sm font-medium transition-colors duration-150 text-dark hover:text-terracotta">Reservations</a></li>
+          <li><a href="#reservation-detail" class="block py-2 px-3 rounded-lg text-sm font-medium transition-colors duration-150 text-dark hover:text-terracotta">Selected Ticket</a></li>
+          <li class="pt-2 mt-2 border-t border-dark/10"><a href="/backend/restaurants" data-admin="nav-crud-link" class="block py-2 px-3 rounded-lg text-sm font-medium transition-colors duration-150 text-dark hover:text-terracotta">Manage Restaurants</a></li>
+          <li><a href="dashboard.html" class="block py-2 px-3 rounded-lg text-sm font-medium transition-colors duration-150 text-dark hover:text-terracotta">Account Profile</a></li>
+          <li><a href="../index.html" data-admin="nav-home-link" class="block py-2 px-3 rounded-lg text-sm font-medium transition-colors duration-150 text-dark hover:text-terracotta">Public Atlas</a></li>
         </ul>
       </nav>
     </aside>
 
-    <!-- Admin Main Area -->
-    <div class="admin-main flex flex-col flex-1">
+    <!-- Main Area -->
+    <div class="admin-main flex flex-col flex-1 min-w-0">
 
-      <!-- Admin Top Bar -->
-      <header class="admin-topbar p-4 sm:p-6 lg:px-8 border-b border-dark/10 flex flex-col sm:flex-row justify-between items-start gap-4">
-        <div>
-          <h1 class="admin-page-title text-2xl sm:text-3xl font-bold tracking-tight text-dark">Restaurant Dashboard</h1>
-          <p class="text-muted text-sm sm:text-base text-dark/65 mt-1">Manage your restaurant, menu, reservations, and more.</p>
+      <!-- Top Bar -->
+      <header class="admin-topbar p-4 sm:p-6 lg:px-8 border-b border-dark/10 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 bg-white">
+        <div class="min-w-0">
+          <h1 class="admin-page-title text-2xl sm:text-3xl font-bold tracking-tight text-dark" data-admin="page-title">Reservation Operations</h1>
+          <p class="text-muted text-sm sm:text-base text-dark/65 mt-1" data-admin="page-subtitle">Verify your operator session to manage incoming and confirmed guest reservations.</p>
         </div>
-        <div class="admin-topbar-actions w-full sm:w-auto flex justify-end">
-          <a href="login.html" class="btn btn-outline inline-flex items-center justify-center gap-2 py-2.5 px-6 border-2 border-dark rounded-full text-sm font-semibold text-dark bg-transparent hover:bg-dark hover:text-white focus-visible:bg-dark focus-visible:text-white transition-colors duration-250 whitespace-nowrap cursor-pointer w-full sm:w-auto">Log Out</a>
+        <div class="admin-topbar-actions w-full sm:w-auto flex flex-wrap items-center justify-start sm:justify-end gap-2.5">
+          <a href="/backend/restaurants" class="btn btn-outline py-2 px-4 text-xs" data-admin="topbar-crud-btn" style="display: none;">Manage Restaurants</a>
+          <button type="button" class="btn btn-outline py-2 px-4 text-xs" data-admin="refresh-btn" style="display: none;">Refresh</button>
+          <button type="button" class="btn btn-outline py-2 px-4 text-xs" data-admin="logout-btn" style="display: none;">Sign Out</button>
+          <a href="login.html" class="btn btn-primary py-2 px-5 text-xs" data-admin="topbar-signin-btn">Sign In</a>
         </div>
       </header>
 
-      <!-- Admin Content -->
-      <main class="admin-content p-4 sm:p-6 lg:p-8 flex flex-col gap-10 md:gap-12">
+      <!-- Main Content -->
+      <main class="admin-content p-4 sm:p-6 lg:p-8 flex flex-col gap-8">
 
-        <!-- Demonstration Interface Banner -->
-        <aside class="admin-demo-banner flex items-start sm:items-center gap-3 p-4 bg-cream rounded-xl border border-dark/15 text-sm text-dark/75 shadow-xs" role="status" aria-label="Demonstration notice">
-          <span class="inline-block w-2.5 h-2.5 rounded-full bg-terracotta shrink-0 mt-1 sm:mt-0" aria-hidden="true"></span>
-          <p class="m-0"><strong class="font-semibold text-dark">Demonstration Interface:</strong> Staff authentication and live administrative management are scheduled for the upcoming backend phase. Controls shown below are demonstration previews.</p>
-        </aside>
-
-        <!-- Restaurant Overview -->
-        <section id="overview" aria-labelledby="overview-heading" class="flex flex-col gap-4">
-          <h2 id="overview-heading" class="text-lead text-xl font-bold text-dark mb-4">Restaurant Overview</h2>
-          <article class="card p-6 bg-white rounded-2xl border border-dark/15 shadow-sm flex flex-col sm:flex-row justify-between items-start flex-wrap gap-4">
-            <div>
-              <h3 class="text-lead text-xl font-bold text-dark mb-1">Okiru Ramen</h3>
-              <p class="text-small text-muted text-sm text-dark/65 mb-4">Asian Food &middot; Japanese</p>
-              <p class="text-small text-sm text-dark">Jl. Bandung No. 5A, Penanggungan, Kec. Klojen, Kota Malang, Jawa Timur 65113</p>
+        <!-- Auth / Role Access Gate -->
+        <section data-admin="access-gate" aria-live="polite">
+          <article class="card p-6 sm:p-8 bg-white rounded-2xl border border-dark/15 shadow-sm max-w-[680px]">
+            <span class="badge badge-neutral mb-3" data-admin="gate-badge">Session Check</span>
+            <h2 class="text-xl sm:text-2xl font-bold text-dark mb-2" data-admin="gate-title">Verifying operator session&hellip;</h2>
+            <p class="text-sm sm:text-base text-dark/70 leading-relaxed mb-6" data-admin="gate-message">Checking your authenticated BiteMap role and restaurant access permissions.</p>
+            <div class="flex flex-wrap gap-3" data-admin="gate-actions" style="display: none;">
+              <a href="login.html" class="btn btn-primary py-2.5 px-6 text-sm" data-admin="gate-signin-link">Sign In</a>
+              <a href="dashboard.html" class="btn btn-outline py-2.5 px-6 text-sm" data-admin="gate-dashboard-link">Guest Dashboard</a>
+              <a href="explore.html" class="btn btn-outline py-2.5 px-6 text-sm" data-admin="gate-explore-link">Explore Restaurants</a>
             </div>
-            <span class="status-confirmed text-xs sm:text-sm font-bold uppercase tracking-wider text-green">Active</span>
           </article>
         </section>
 
-        <!-- Management Actions -->
-        <section id="management" aria-labelledby="management-heading" class="flex flex-col gap-4">
-          <h2 id="management-heading" class="text-lead text-xl font-bold text-dark mb-4">Management</h2>
-          <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
-            
-            <!-- Profile -->
-            <article id="restaurant" class="card p-6 bg-white rounded-2xl border border-dark/15 shadow-sm flex flex-col justify-between gap-6">
+        <!-- Operational Workspace (Visible ONLY to verified Staff / Admin) -->
+        <div data-admin="workspace" class="flex flex-col gap-8" style="display: none;" aria-hidden="true">
+
+          <!-- 1. Overview & Summary Cards -->
+          <section id="overview" aria-labelledby="overview-heading" class="flex flex-col gap-4">
+            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <h2 id="overview-heading" class="text-lead text-xl font-bold text-dark m-0">Operational Overview</h2>
+              <span class="badge badge-primary self-start sm:self-auto" data-admin="scope-pill">Loading Scope</span>
+            </div>
+
+            <article class="card p-5 sm:p-6 bg-white rounded-2xl border border-dark/15 shadow-sm flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4" data-admin="scope-card">
               <div>
-                <h3 class="text-lg font-bold text-dark mb-1">Restaurant Profile</h3>
-                <p class="text-small text-muted text-sm text-dark/65">Edit restaurant information, categories, and tags.</p>
+                <p class="text-xs font-semibold uppercase tracking-wider text-dark/55 mb-1" data-admin="scope-role-label">Operator Account</p>
+                <h3 class="text-lg sm:text-xl font-bold text-dark mb-1" data-admin="scope-restaurant-name">&mdash;</h3>
+                <p class="text-sm text-dark/65 m-0" data-admin="scope-description">Loading restaurant scope from BiteMap backend&hellip;</p>
               </div>
-              <button type="button" class="btn btn-outline inline-flex items-center justify-center gap-2 py-3 px-6 border-2 border-dark rounded-full text-sm font-semibold text-dark bg-transparent hover:bg-dark hover:text-white focus-visible:bg-dark focus-visible:text-white transition-colors duration-250 whitespace-nowrap cursor-pointer self-start">Edit Profile</button>
+              <div class="flex flex-wrap gap-2">
+                <a href="/backend/restaurants" class="btn btn-outline py-2 px-4 text-xs" data-admin="scope-crud-link">Open Restaurant CRUD</a>
+              </div>
             </article>
 
-            <!-- Photos -->
-            <article id="photos" class="card p-6 bg-white rounded-2xl border border-dark/15 shadow-sm flex flex-col justify-between gap-6">
-              <div>
-                <h3 class="text-lg font-bold text-dark mb-1">Photos</h3>
-                <p class="text-small text-muted text-sm text-dark/65">Manage restaurant photos and gallery.</p>
-              </div>
-              <button type="button" class="btn btn-outline inline-flex items-center justify-center gap-2 py-3 px-6 border-2 border-dark rounded-full text-sm font-semibold text-dark bg-transparent hover:bg-dark hover:text-white focus-visible:bg-dark focus-visible:text-white transition-colors duration-250 whitespace-nowrap cursor-pointer self-start">Manage Photos</button>
-            </article>
+            <!-- Summary Metric Grid -->
+            <div class="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-3" data-admin="summary-grid">
+              <button type="button" class="card p-4 bg-white rounded-2xl border border-dark/15 shadow-xs text-left hover:border-terracotta transition-colors cursor-pointer" data-admin-summary="all">
+                <span class="block text-xs font-medium text-dark/65">All Scoped</span>
+                <strong class="block text-2xl font-bold text-dark mt-1" data-admin="count-total">0</strong>
+              </button>
+              <button type="button" class="card p-4 bg-white rounded-2xl border border-dark/15 shadow-xs text-left hover:border-terracotta transition-colors cursor-pointer" data-admin-summary="pending">
+                <span class="block text-xs font-medium text-terracotta">Pending</span>
+                <strong class="block text-2xl font-bold text-dark mt-1" data-admin="count-pending">0</strong>
+              </button>
+              <button type="button" class="card p-4 bg-white rounded-2xl border border-dark/15 shadow-xs text-left hover:border-terracotta transition-colors cursor-pointer" data-admin-summary="confirmed">
+                <span class="block text-xs font-medium text-green">Confirmed</span>
+                <strong class="block text-2xl font-bold text-dark mt-1" data-admin="count-confirmed">0</strong>
+              </button>
+              <button type="button" class="card p-4 bg-white rounded-2xl border border-dark/15 shadow-xs text-left hover:border-terracotta transition-colors cursor-pointer" data-admin-summary="completed">
+                <span class="block text-xs font-medium text-green">Completed</span>
+                <strong class="block text-2xl font-bold text-dark mt-1" data-admin="count-completed">0</strong>
+              </button>
+              <button type="button" class="card p-4 bg-white rounded-2xl border border-dark/15 shadow-xs text-left hover:border-terracotta transition-colors cursor-pointer" data-admin-summary="rejected">
+                <span class="block text-xs font-medium text-dark/65">Declined</span>
+                <strong class="block text-2xl font-bold text-dark mt-1" data-admin="count-rejected">0</strong>
+              </button>
+              <button type="button" class="card p-4 bg-white rounded-2xl border border-dark/15 shadow-xs text-left hover:border-terracotta transition-colors cursor-pointer" data-admin-summary="cancelled">
+                <span class="block text-xs font-medium text-dark/65">Cancelled</span>
+                <strong class="block text-2xl font-bold text-dark mt-1" data-admin="count-cancelled">0</strong>
+              </button>
+              <button type="button" class="card p-4 bg-white rounded-2xl border border-dark/15 shadow-xs text-left hover:border-terracotta transition-colors cursor-pointer" data-admin-summary="no_show">
+                <span class="block text-xs font-medium text-dark/65">No-Show</span>
+                <strong class="block text-2xl font-bold text-dark mt-1" data-admin="count-noshow">0</strong>
+              </button>
+            </div>
+          </section>
 
-            <!-- Menu -->
-            <article id="menu" class="card p-6 bg-white rounded-2xl border border-dark/15 shadow-sm flex flex-col justify-between gap-6">
-              <div>
-                <h3 class="text-lg font-bold text-dark mb-1">Menu</h3>
-                <p class="text-small text-muted text-sm text-dark/65">Manage menu categories and items.</p>
-              </div>
-              <button type="button" class="btn btn-outline inline-flex items-center justify-center gap-2 py-3 px-6 border-2 border-dark rounded-full text-sm font-semibold text-dark bg-transparent hover:bg-dark hover:text-white focus-visible:bg-dark focus-visible:text-white transition-colors duration-250 whitespace-nowrap cursor-pointer self-start">Manage Menu</button>
-            </article>
+          <!-- 2. Filters & Reservations Queue -->
+          <section id="reservations-queue" aria-labelledby="queue-heading" class="flex flex-col gap-4">
+            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <h2 id="queue-heading" class="text-lead text-xl font-bold text-dark m-0">Reservations Queue</h2>
+              <p class="text-xs sm:text-sm text-dark/65 m-0" data-admin="queue-meta">Showing 0 reservations</p>
+            </div>
 
-            <!-- Opening Hours -->
-            <article id="opening-hours" class="card p-6 bg-white rounded-2xl border border-dark/15 shadow-sm flex flex-col justify-between gap-6">
-              <div>
-                <h3 class="text-lg font-bold text-dark mb-1">Opening Hours</h3>
-                <p class="text-small text-muted text-sm text-dark/65">Update your weekly opening hours.</p>
-              </div>
-              <button type="button" class="btn btn-outline inline-flex items-center justify-center gap-2 py-3 px-6 border-2 border-dark rounded-full text-sm font-semibold text-dark bg-transparent hover:bg-dark hover:text-white focus-visible:bg-dark focus-visible:text-white transition-colors duration-250 whitespace-nowrap cursor-pointer self-start">Edit Hours</button>
-            </article>
+            <div class="auth-status-banner" data-admin="feedback" role="status" aria-live="polite" style="display: none;"></div>
 
-            <!-- Tables -->
-            <article id="tables" class="card p-6 bg-white rounded-2xl border border-dark/15 shadow-sm flex flex-col justify-between gap-6">
-              <div>
-                <h3 class="text-lg font-bold text-dark mb-1">Tables</h3>
-                <p class="text-small text-muted text-sm text-dark/65">Manage restaurant tables and layout.</p>
+            <!-- Filter Bar -->
+            <form class="card p-4 sm:p-5 bg-white rounded-2xl border border-dark/15 shadow-xs grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 items-end" data-admin="filter-form" novalidate>
+              <div class="form-group flex flex-col gap-1" data-admin="restaurant-filter-group" style="display: none;">
+                <label for="admin-filter-restaurant" class="text-xs font-semibold text-dark/75">Restaurant</label>
+                <select id="admin-filter-restaurant" class="form-control" data-admin="filter-restaurant">
+                  <option value="">All Restaurants</option>
+                </select>
               </div>
-              <button type="button" class="btn btn-outline inline-flex items-center justify-center gap-2 py-3 px-6 border-2 border-dark rounded-full text-sm font-semibold text-dark bg-transparent hover:bg-dark hover:text-white focus-visible:bg-dark focus-visible:text-white transition-colors duration-250 whitespace-nowrap cursor-pointer self-start">Manage Tables</button>
-            </article>
 
-            <!-- Reservations -->
-            <article id="reservations" class="card p-6 bg-white rounded-2xl border border-dark/15 shadow-sm flex flex-col justify-between gap-6">
-              <div>
-                <h3 class="text-lg font-bold text-dark mb-1">Reservations</h3>
-                <p class="text-small text-muted text-sm text-dark/65">View and manage all reservations.</p>
+              <div class="form-group flex flex-col gap-1">
+                <label for="admin-filter-status" class="text-xs font-semibold text-dark/75">Status</label>
+                <select id="admin-filter-status" class="form-control" data-admin="filter-status">
+                  <option value="">All Statuses</option>
+                  <option value="pending">Pending Confirmation</option>
+                  <option value="confirmed">Confirmed</option>
+                  <option value="completed">Completed</option>
+                  <option value="rejected">Declined</option>
+                  <option value="cancelled">Cancelled</option>
+                  <option value="no_show">No-Show</option>
+                </select>
               </div>
-              <button type="button" class="btn btn-outline inline-flex items-center justify-center gap-2 py-3 px-6 border-2 border-dark rounded-full text-sm font-semibold text-dark bg-transparent hover:bg-dark hover:text-white focus-visible:bg-dark focus-visible:text-white transition-colors duration-250 whitespace-nowrap cursor-pointer self-start">Manage Reservations</button>
-            </article>
 
-            <!-- Check-in -->
-            <article id="check-in" class="card p-6 bg-white rounded-2xl border border-dark/15 shadow-sm flex flex-col justify-between gap-6">
-              <div>
-                <h3 class="text-lg font-bold text-dark mb-1">Check-in</h3>
-                <p class="text-small text-muted text-sm text-dark/65">Check in arriving customers.</p>
+              <div class="form-group flex flex-col gap-1">
+                <label for="admin-filter-date" class="text-xs font-semibold text-dark/75">Date</label>
+                <input type="date" id="admin-filter-date" class="form-control" data-admin="filter-date" />
               </div>
-              <button type="button" class="btn btn-primary inline-flex items-center justify-center gap-2 py-3 px-6 border-2 border-terracotta rounded-full text-sm font-semibold text-white bg-terracotta hover:bg-[#B25132] hover:border-[#B25132] focus-visible:bg-[#B25132] focus-visible:border-[#B25132] transition-colors duration-250 whitespace-nowrap cursor-pointer self-start">Check In</button>
-            </article>
-            
-          </div>
-        </section>
 
-        <!-- Today's Reservations -->
-        <section id="todays-reservations" aria-labelledby="today-heading" class="flex flex-col gap-4">
-          <h2 id="today-heading" class="text-lead text-xl font-bold text-dark mb-4">Today's Reservations</h2>
-          
-          <!-- Empty State for Today's Reservations -->
-          <div class="empty-state flex flex-col items-center justify-center text-center py-16 px-4 gap-4 bg-white rounded-2xl border border-dashed border-dark/15">
-            <h3 class="empty-state-title text-lg font-semibold text-dark">No reservations yet.</h3>
-            <p class="empty-state-desc text-sm sm:text-base text-dark/65 max-w-[400px]">New guest reservations will appear here once booked.</p>
-          </div>
-          
-        </section>
+              <div class="form-group flex flex-col gap-1">
+                <label for="admin-filter-search" class="text-xs font-semibold text-dark/75">Search Code or Guest</label>
+                <input type="search" id="admin-filter-search" class="form-control" placeholder="BM-… or guest name" maxlength="80" data-admin="filter-search" />
+              </div>
+
+              <div class="flex flex-wrap gap-2">
+                <button type="submit" class="btn btn-primary py-2.5 px-5 text-xs flex-1 sm:flex-none" data-admin="apply-filters-btn">Apply</button>
+                <button type="button" class="btn btn-outline py-2.5 px-4 text-xs" data-admin="reset-filters-btn">Reset</button>
+              </div>
+            </form>
+
+            <!-- Master-Detail Operational Grid -->
+            <div class="grid grid-cols-1 xl:grid-cols-[1.25fr_1fr] gap-6 items-start">
+
+              <!-- Left: Live List States & Pagination -->
+              <div class="flex flex-col gap-4 min-w-0">
+                <div class="card p-6 bg-white rounded-2xl border border-dark/15 text-sm text-dark/70" data-admin="list-loading" role="status" style="display: none;">
+                  Loading reservations from server&hellip;
+                </div>
+
+                <div class="card p-6 bg-white rounded-2xl border border-terracotta/40 text-sm text-dark flex flex-col gap-3" data-admin="list-error" role="alert" style="display: none;">
+                  <p class="font-semibold text-terracotta m-0" data-admin="list-error-text">Unable to load reservations.</p>
+                  <div>
+                    <button type="button" class="btn btn-outline py-2 px-4 text-xs" data-admin="list-retry-btn">Try Again</button>
+                  </div>
+                </div>
+
+                <div class="empty-state flex flex-col items-center justify-center text-center py-12 px-4 gap-3 bg-white rounded-2xl border border-dashed border-dark/15" data-admin="list-empty" style="display: none;">
+                  <h3 class="empty-state-title text-lg font-semibold text-dark m-0">No reservations found</h3>
+                  <p class="empty-state-desc text-sm text-dark/65 max-w-[380px] m-0" data-admin="list-empty-desc">No reservations match the selected filters in your operational scope.</p>
+                </div>
+
+                <ul role="list" class="flex flex-col gap-3 list-none p-0 m-0" data-admin="reservation-list"></ul>
+
+                <nav class="flex items-center justify-between gap-3 pt-2" aria-label="Reservations pagination" data-admin="pagination" style="display: none;">
+                  <button type="button" class="btn btn-outline py-2 px-4 text-xs" data-admin="page-prev-btn">Previous</button>
+                  <span class="text-xs font-medium text-dark/75" data-admin="page-info">Page 1 of 1</span>
+                  <button type="button" class="btn btn-outline py-2 px-4 text-xs" data-admin="page-next-btn">Next</button>
+                </nav>
+              </div>
+
+              <!-- Right: Selected Reservation Detail & Lifecycle Actions -->
+              <aside id="reservation-detail" aria-labelledby="detail-panel-heading" class="card p-5 sm:p-6 bg-white rounded-2xl border border-dark/15 shadow-sm flex flex-col gap-5" data-admin="detail-panel">
+                <div class="flex flex-wrap items-start justify-between gap-2 pb-3 border-b border-dark/10">
+                  <div>
+                    <p class="text-xs font-semibold uppercase tracking-wider text-dark/55 mb-1">Reservation Detail</p>
+                    <h3 id="detail-panel-heading" class="text-lg font-bold text-dark m-0" data-admin="detail-code">Select a reservation</h3>
+                  </div>
+                  <span class="badge badge-neutral" data-admin="detail-status-badge" style="display: none;">Pending</span>
+                </div>
+
+                <p class="text-sm text-dark/65 m-0" data-admin="detail-placeholder">Choose any reservation from the queue to inspect guest details and apply lifecycle transitions.</p>
+
+                <div data-admin="detail-body" class="flex flex-col gap-4" style="display: none;">
+                  <dl class="summary-details grid grid-cols-[110px_1fr] items-start gap-y-2 gap-x-3 text-sm m-0">
+                    <dt class="text-dark/65">Restaurant</dt>
+                    <dd class="font-medium text-dark m-0 p-0 border-b-0" data-admin="detail-restaurant">&mdash;</dd>
+                    <dt class="text-dark/65">Guest Name</dt>
+                    <dd class="font-medium text-dark m-0 p-0 border-b-0" data-admin="detail-guest">&mdash;</dd>
+                    <dt class="text-dark/65">Phone</dt>
+                    <dd class="font-medium text-dark m-0 p-0 border-b-0" data-admin="detail-phone">&mdash;</dd>
+                    <dt class="text-dark/65">Email</dt>
+                    <dd class="font-medium text-dark m-0 p-0 border-b-0 break-all" data-admin="detail-email">&mdash;</dd>
+                    <dt class="text-dark/65">Schedule</dt>
+                    <dd class="font-medium text-dark m-0 p-0 border-b-0" data-admin="detail-schedule">&mdash;</dd>
+                    <dt class="text-dark/65">Party Size</dt>
+                    <dd class="font-medium text-dark m-0 p-0 border-b-0" data-admin="detail-guests">&mdash;</dd>
+                    <dt class="text-dark/65">Guest Notes</dt>
+                    <dd class="text-dark m-0 p-0 border-b-0" data-admin="detail-notes">&mdash;</dd>
+                    <dt class="text-dark/65">Confirmed At</dt>
+                    <dd class="text-dark m-0 p-0 border-b-0" data-admin="detail-confirmed-at">&mdash;</dd>
+                    <dt class="text-dark/65">Status Note</dt>
+                    <dd class="text-dark m-0 p-0 border-b-0" data-admin="detail-status-note">&mdash;</dd>
+                    <dt class="text-dark/65" data-admin="detail-cancel-label" style="display: none;">Cancellation</dt>
+                    <dd class="text-dark m-0 p-0 border-b-0" data-admin="detail-cancel-info" style="display: none;">&mdash;</dd>
+                  </dl>
+
+                  <!-- Operator Note Input for direct Confirm or general updates -->
+                  <div class="form-group flex flex-col gap-1 pt-3 border-t border-dark/10" data-admin="detail-note-group">
+                    <label for="admin-operator-note" class="text-xs font-semibold text-dark/75">Operator Note (Optional, max 255 chars)</label>
+                    <input type="text" id="admin-operator-note" class="form-control" maxlength="255" placeholder="e.g., Table near kitchen window ready" data-admin="detail-note-input" />
+                  </div>
+
+                  <!-- Dynamic Action Buttons -->
+                  <div class="flex flex-wrap gap-2.5" data-admin="detail-actions"></div>
+
+                  <!-- Accessible Inline Confirmation Box for Irreversible Transitions -->
+                  <div class="p-4 rounded-xl bg-cream border border-dark/15 flex flex-col gap-3" data-admin="action-confirm-box" role="region" aria-live="polite" style="display: none;">
+                    <div>
+                      <p class="text-sm font-bold text-dark mb-1" data-admin="action-confirm-title">Confirm status change</p>
+                      <p class="text-xs text-dark/75 m-0" data-admin="action-confirm-desc">This lifecycle change is terminal and cannot be undone.</p>
+                    </div>
+                    <div class="form-group flex flex-col gap-1">
+                      <label for="admin-confirm-reason" class="text-xs font-semibold text-dark/80" data-admin="action-confirm-reason-label">Reason / Note (Optional)</label>
+                      <input type="text" id="admin-confirm-reason" class="form-control" maxlength="255" placeholder="Optional explanation visible on booking details" data-admin="action-confirm-reason" />
+                    </div>
+                    <div class="flex flex-wrap gap-2">
+                      <button type="button" class="btn btn-primary py-2 px-4 text-xs" data-admin="action-confirm-submit">Confirm Action</button>
+                      <button type="button" class="btn btn-outline py-2 px-4 text-xs" data-admin="action-confirm-cancel">Back</button>
+                    </div>
+                  </div>
+
+                  <p class="text-xs text-dark/60 m-0" data-admin="detail-terminal-hint" style="display: none;">This reservation has reached a terminal lifecycle state and can no longer be modified.</p>
+                </div>
+              </aside>
+            </div>
+          </section>
+
+        </div>
 
       </main>
 

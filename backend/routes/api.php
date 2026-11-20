@@ -1,5 +1,6 @@
 <?php
 
+use App\Http\Controllers\Api\AdminReservationController;
 use App\Http\Controllers\Api\AuthController;
 use App\Http\Controllers\Api\ReservationController;
 use App\Http\Controllers\Api\RestaurantController;
@@ -77,3 +78,18 @@ Route::get('reservations/{bookingCode}', [ReservationController::class, 'show'])
 Route::post('reservations/{bookingCode}/cancel', [ReservationController::class, 'cancel'])
     ->middleware('throttle:reservations-cancel')
     ->name('api.reservations.cancel');
+
+// M4.2 Authenticated Staff/Admin operational reservation management endpoints
+Route::prefix('admin')->middleware(['api.stateful', 'auth:web', 'role:admin,staff'])->group(function (): void {
+    Route::get('reservations', [AdminReservationController::class, 'index'])
+        ->middleware('throttle:admin-reservations-read')
+        ->name('api.admin.reservations.index');
+
+    Route::get('reservations/{bookingCode}', [AdminReservationController::class, 'show'])
+        ->middleware('throttle:admin-reservations-read')
+        ->name('api.admin.reservations.show');
+
+    Route::patch('reservations/{bookingCode}/status', [AdminReservationController::class, 'updateStatus'])
+        ->middleware('throttle:admin-reservations-write')
+        ->name('api.admin.reservations.status');
+});

@@ -3505,6 +3505,21 @@ if (typeof window !== 'undefined') {
         initAuth,
         reconcileDashboardAuthState,
         getActiveAuthenticatedUser: () => activeAuthenticatedUser,
+        // M4.2: Staff/Admin Reservation Operations Portal
+        resolveAdminReservationsApiUrl,
+        fetchAdminReservationsFromApi,
+        updateAdminReservationStatusViaApi,
+        initAdmin,
+        getAdminDashboardState: () => ({
+            initialized: adminPortalState.initialized,
+            user: adminPortalState.user,
+            scope: adminPortalState.scope,
+            summary: adminPortalState.summary,
+            meta: adminPortalState.meta,
+            filters: { ...adminPortalState.filters },
+            reservations: adminPortalState.reservations,
+            selectedBookingCode: adminPortalState.selectedBookingCode,
+        }),
         // Step C5: Place Details & External Detail Resolution
         parseOsmOpeningHours,
         normalizeGeoapifyPlaceDetails,
@@ -7224,6 +7239,33 @@ function initReservation() {
 // Reservation Ticket (M3.3C5 Step 03 — Live API Retrieval, Guest Lookup & Cancellation)
 // ==========================================
 
+function formatReservationStatusDetailText(reservation) {
+    if (!reservation || typeof reservation !== 'object') return '';
+    const status = typeof reservation.status === 'string' ? reservation.status.trim().toLowerCase() : 'pending';
+    const note = typeof reservation.status_note === 'string' ? reservation.status_note.trim() : '';
+    const reason = typeof reservation.cancellation_reason === 'string' ? reservation.cancellation_reason.trim() : '';
+    const actor = typeof reservation.cancelled_by === 'string' ? reservation.cancelled_by.trim().toLowerCase() : '';
+
+    if (status === 'cancelled') {
+        const actorLabel = actor === 'staff'
+            ? 'cancelled by restaurant staff'
+            : (actor === 'admin' ? 'cancelled by administrator' : 'cancelled by guest');
+        if (reason) {
+            return `Reason: ${reason} (${actorLabel})`;
+        }
+        if (note) {
+            return `Note: ${note} (${actorLabel})`;
+        }
+        return actorLabel.charAt(0).toUpperCase() + actorLabel.slice(1);
+    }
+
+    if (status === 'rejected') {
+        return reason || note || '';
+    }
+
+    return note;
+}
+
 function getReservationStatusPresentation(rawStatus) {
     const status = typeof rawStatus === 'string' ? rawStatus.trim().toLowerCase() : 'pending';
     switch (status) {
@@ -7676,11 +7718,15 @@ function renderVerifiedReservationTicket(reservation, accessToken) {
         }
     }
     if (ticketCancelInfo && ticketCancelItem) {
-        if (pres.status === 'cancelled') {
-            const reasonPart = typeof reservation.cancellation_reason === 'string' && reservation.cancellation_reason.trim()
-                ? `Reason: ${reservation.cancellation_reason.trim()}`
-                : 'Cancelled by guest';
-            ticketCancelInfo.textContent = reasonPart;
+        const ticketStatusDetailLabel = ticketCancelItem.querySelector('[data-detail="ticket-status-detail-label"]');
+        const detailText = formatReservationStatusDetailText(reservation);
+        if (detailText) {
+            if (ticketStatusDetailLabel) {
+                ticketStatusDetailLabel.textContent = pres.status === 'cancelled'
+                    ? 'Cancellation'
+                    : (pres.status === 'rejected' ? 'Decline Reason' : 'Restaurant Note');
+            }
+            ticketCancelInfo.textContent = detailText;
             ticketCancelItem.style.display = '';
         } else {
             ticketCancelInfo.textContent = '—';
@@ -7922,6 +7968,7 @@ function resolveCandidateTicketWalletEntry(params) {
 
 async function reconcileTicketAfterHydration(options = {}) {
     const catalogHydrationOnly = Boolean(options && options.catalogHydrationOnly);
+    const forceRefresh = Boolean(options && options.forceRefresh);
     const fallbackEl = document.querySelector('[data-detail="ticket-fallback"]');
     const printBtn = $('.btn-print-ticket');
     const ticketName = document.querySelector('[data-detail="ticket-restaurant-name"]') || $('.ticket-restaurant h3') || $('.ticket-restaurant h2');
@@ -7962,7 +8009,7 @@ async function reconcileTicketAfterHydration(options = {}) {
 
     const candidateKey = `${candidate.bookingCode}:${candidate.walletEntry.access_token.trim()}`;
 
-    if (catalogHydrationOnly && candidateKey === lastTicketCandidateKey && ticketRequestSeq > 0) {
+    if (catalogHydrationOnly && !forceRefresh && candidateKey === lastTicketCandidateKey && ticketRequestSeq > 0) {
         if (activeTicketRequestPromise) {
             const inflightResult = await activeTicketRequestPromise;
             if (lastVerifiedTicketState && lastVerifiedTicketState.bookingCode === candidate.bookingCode) {
@@ -8059,6 +8106,25 @@ function initReservationTicket() {
     }
 
     bindTicketCredentialLookupForm();
+
+    const refreshTicketBtn = document.querySelector('[data-detail="ticket-refresh-btn"]');
+    if (refreshTicketBtn && !refreshTicketBtn.dataset.refreshBound) {
+        refreshTicketBtn.dataset.refreshBound = 'true';
+        refreshTicketBtn.addEventListener('click', (e) => {
+            e.preventDefault();
+            reconcileTicketAfterHydration({ forceRefresh: true });
+        });
+    }
+
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function' && !window.__bitemapTicketPageshowBound) {
+        window.__bitemapTicketPageshowBound = true;
+        window.addEventListener('pageshow', (e) => {
+            if (e && e.persisted) {
+                reconcileTicketAfterHydration({ forceRefresh: true });
+            }
+        });
+    }
+
     reconcileTicketAfterHydration();
     if (getCatalogStatus() === 'initial' || getCatalogStatus() === 'loading') {
         scheduleTicketCatalogReconciliation();
@@ -8248,6 +8314,10 @@ function buildDashboardUpcomingCardElement(reservation, accessToken, isOfflineFa
     leftCol.appendChild(catEl);
     leftCol.appendChild(metaEl);
 
+    if (!isOfflineFallback) {
+        appendDashboardStatusNote(leftCol, reservation, 'mt-1.5');
+    }
+
     const actionsCol = document.createElement('div');
     actionsCol.className = 'flex flex-wrap gap-2.5 w-full sm:w-auto';
 
@@ -8304,6 +8374,16 @@ function buildDashboardUpcomingCardElement(reservation, accessToken, isOfflineFa
     card.appendChild(leftCol);
     card.appendChild(actionsCol);
     return card;
+}
+
+function appendDashboardStatusNote(container, reservation, marginClass = 'mt-1') {
+    const detailText = formatReservationStatusDetailText(reservation);
+    if (!detailText) return;
+    const noteEl = document.createElement('p');
+    noteEl.className = `text-xs text-dark/65 ${marginClass}`;
+    noteEl.setAttribute('data-detail', 'reservation-status-note');
+    noteEl.textContent = detailText;
+    container.appendChild(noteEl);
 }
 
 function buildDashboardHistoryItemElement(reservation) {
@@ -8367,6 +8447,8 @@ function buildDashboardHistoryItemElement(reservation) {
     leftCol.appendChild(titleEl);
     leftCol.appendChild(catEl);
     leftCol.appendChild(metaEl);
+
+    appendDashboardStatusNote(leftCol, reservation, 'mt-1');
 
     const actionsCol = document.createElement('div');
     actionsCol.className = 'flex flex-wrap gap-2 w-full sm:w-auto';
@@ -8449,11 +8531,13 @@ function syncDashboardReservationCardsWithCatalog(upcomingSection, historyList) 
 
 async function reconcileDashboardReservationPreview(options = {}) {
     const catalogHydrationOnly = Boolean(options && options.catalogHydrationOnly);
+    const forceRefresh = Boolean(options && options.forceRefresh);
     const dashboardHeader = $('.dashboard-header');
     if (!dashboardHeader) return null;
 
     const upcomingEmpty = document.querySelector('[data-detail="upcoming-empty"]');
     const historyList = document.querySelector('[data-detail="history-list"]');
+    const refreshBtn = document.querySelector('[data-detail="dashboard-refresh-reservations-btn"]');
     if (!upcomingEmpty) {
         updateUpcomingReservationState();
         updateReservationHistoryState();
@@ -8466,7 +8550,11 @@ async function reconcileDashboardReservationPreview(options = {}) {
     const walletEntries = loadReservationWallet();
     const currentWalletSignature = buildReservationWalletSignature(walletEntries);
 
-    if (catalogHydrationOnly && dashboardInitialReconciled && currentWalletSignature === lastDashboardWalletSignature) {
+    if (refreshBtn) {
+        refreshBtn.style.display = walletEntries.length > 0 ? '' : 'none';
+    }
+
+    if (catalogHydrationOnly && !forceRefresh && dashboardInitialReconciled && currentWalletSignature === lastDashboardWalletSignature) {
         if (activeDashboardLookupPromise) {
             await activeDashboardLookupPromise;
         }
@@ -8488,6 +8576,11 @@ async function reconcileDashboardReservationPreview(options = {}) {
         updateUpcomingReservationState();
         updateReservationHistoryState();
         return null;
+    }
+
+    if (refreshBtn) {
+        refreshBtn.disabled = true;
+        refreshBtn.textContent = 'Refreshing…';
     }
 
     const requestSeq = ++dashboardLookupSeq;
@@ -8572,6 +8665,10 @@ async function reconcileDashboardReservationPreview(options = {}) {
     } finally {
         if (activeDashboardLookupPromise === lookupPromise) {
             activeDashboardLookupPromise = null;
+        }
+        if (refreshBtn && requestSeq === dashboardLookupSeq) {
+            refreshBtn.disabled = false;
+            refreshBtn.textContent = 'Refresh Status';
         }
     }
 }
@@ -9312,7 +9409,7 @@ function updateReservationHistoryState() {
     if (!list && !emptyState) return;
 
     const items = list ? list.querySelectorAll('.history-item') : [];
-    const hasHistory = items.length > 0 && list.style.display !== 'none';
+    const hasHistory = items.length > 0;
 
     if (hasHistory) {
         if (list) {
@@ -9449,6 +9546,23 @@ function initDashboard() {
     });
 
     // 4. Reconcile upcoming preview reservation cleanly with Catalog Store without deleting saved state
+    const dashRefreshBtn = document.querySelector('[data-detail="dashboard-refresh-reservations-btn"]');
+    if (dashRefreshBtn && !dashRefreshBtn.dataset.refreshBound) {
+        dashRefreshBtn.dataset.refreshBound = 'true';
+        dashRefreshBtn.addEventListener('click', (e) => {
+            e.preventDefault();
+            reconcileDashboardReservationPreview({ forceRefresh: true });
+        });
+    }
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function' && !window.__bitemapDashboardPageshowBound) {
+        window.__bitemapDashboardPageshowBound = true;
+        window.addEventListener('pageshow', (e) => {
+            if (e && e.persisted && loadReservationWallet().length > 0) {
+                reconcileDashboardReservationPreview({ forceRefresh: true });
+            }
+        });
+    }
+
     reconcileDashboardReservationPreview();
     if (getCatalogStatus() === 'initial' || getCatalogStatus() === 'loading') {
         scheduleDashboardCatalogReconciliation();
@@ -9803,6 +9917,7 @@ function renderDashboardAuthIdentity(user, options = {}) {
     const restValEl = document.querySelector('[data-detail="profile-restaurant"]');
     const signInBtn = document.querySelector('[data-detail="dashboard-signin-btn"]');
     const registerBtn = document.querySelector('[data-detail="dashboard-register-btn"]');
+    const adminPortalBtn = document.querySelector('[data-detail="dashboard-admin-portal-btn"]');
     const manageBtn = document.querySelector('[data-detail="dashboard-manage-btn"]');
     const logoutBtn = document.querySelector('[data-detail="dashboard-logout-btn"]');
     const navAuthLink = document.querySelector('[data-auth-nav="signin"]');
@@ -9832,6 +9947,9 @@ function renderDashboardAuthIdentity(user, options = {}) {
 
         if (signInBtn) signInBtn.style.display = 'none';
         if (registerBtn) registerBtn.style.display = 'none';
+        if (adminPortalBtn) {
+            adminPortalBtn.style.display = (cleanRole === 'admin' || cleanRole === 'staff') ? '' : 'none';
+        }
         if (manageBtn) {
             if (cleanRole === 'admin' || cleanRole === 'staff') {
                 manageBtn.style.display = '';
@@ -9893,6 +10011,7 @@ function renderDashboardAuthIdentity(user, options = {}) {
     }
     if (signInBtn) signInBtn.style.display = '';
     if (registerBtn) registerBtn.style.display = '';
+    if (adminPortalBtn) adminPortalBtn.style.display = 'none';
     if (manageBtn) manageBtn.style.display = 'none';
     if (logoutBtn) logoutBtn.style.display = 'none';
     if (navAuthLink) {
@@ -10156,12 +10275,383 @@ function initAuth() {
 }
 
 // ==========================================
-// Admin Portal (Demonstration Navigation & Feedback)
+// M4.2 Admin & Staff Operational Reservation Portal
 // ==========================================
+
+const ADMIN_ABORT_REF = { controller: null };
+const adminPortalState = {
+    initialized: false,
+    user: null,
+    scope: null,
+    summary: {
+        total: 0,
+        pending: 0,
+        confirmed: 0,
+        completed: 0,
+        rejected: 0,
+        cancelled: 0,
+        no_show: 0,
+    },
+    restaurants: [],
+    reservations: [],
+    meta: { current_page: 1, last_page: 1, per_page: 20, total: 0 },
+    filters: {
+        status: '',
+        date: '',
+        restaurant: '',
+        q: '',
+        page: 1,
+    },
+    selectedBookingCode: '',
+    pendingConfirmAction: null,
+    inFlightActions: new Set(),
+    loading: false,
+    loadSeq: 0,
+};
+
+function resolveAdminReservationsApiUrl(configuredBase = null) {
+    let raw = configuredBase;
+    if (raw === null || raw === undefined) {
+        if (typeof window !== 'undefined') {
+            if (window.BITEMAP_ADMIN_RESERVATIONS_API_BASE) {
+                raw = window.BITEMAP_ADMIN_RESERVATIONS_API_BASE;
+            } else if (window.BITEMAP_CONFIG && window.BITEMAP_CONFIG.adminReservationsApiBase) {
+                raw = window.BITEMAP_CONFIG.adminReservationsApiBase;
+            } else if (window.BITEMAP_API_BASE && typeof window.BITEMAP_API_BASE === 'string') {
+                raw = window.BITEMAP_API_BASE.replace(/\/restaurants\/?$/i, '/admin/reservations');
+            }
+        }
+    }
+
+    const fallbackUrl = resolveAuthApiUrl().replace(/\/auth\/?$/i, '/admin/reservations');
+    const target = String(raw || fallbackUrl || '/backend/api/admin/reservations').trim().replace(/\/+$/, '');
+    if (
+        target.startsWith('http://') ||
+        target.startsWith('https://') ||
+        target.startsWith('//') ||
+        target.startsWith('/')
+    ) {
+        return target;
+    }
+    return getAssetPath(target).replace(/\/+$/, '');
+}
+
+async function fetchAdminReservationsFromApi(filters = {}, signal = null) {
+    if (typeof fetch !== 'function') {
+        return { status: 'network-error', httpStatus: 0, body: null, message: 'Network client is unavailable.' };
+    }
+
+    const params = new URLSearchParams();
+    const cleanStatus = typeof filters.status === 'string' ? filters.status.trim().toLowerCase() : '';
+    const cleanDate = typeof filters.date === 'string' ? filters.date.trim() : '';
+    const cleanRestaurant = typeof filters.restaurant === 'string' ? filters.restaurant.trim() : '';
+    const cleanSearch = typeof filters.q === 'string' ? filters.q.trim() : '';
+    const pageNum = Number(filters.page) > 0 ? Math.floor(Number(filters.page)) : 1;
+
+    if (cleanStatus && cleanStatus !== 'all') params.set('status', cleanStatus);
+    if (cleanDate) params.set('date', cleanDate);
+    if (cleanRestaurant && cleanRestaurant !== 'all') params.set('restaurant', cleanRestaurant);
+    if (cleanSearch) params.set('q', cleanSearch);
+    if (pageNum > 1) params.set('page', String(pageNum));
+
+    const qs = params.toString();
+    const url = `${resolveAdminReservationsApiUrl()}${qs ? `?${qs}` : ''}`;
+
+    try {
+        const fetchInit = {
+            method: 'GET',
+            credentials: 'same-origin',
+            headers: {
+                Accept: 'application/json',
+            },
+        };
+        if (signal) fetchInit.signal = signal;
+
+        const response = await fetch(url, fetchInit);
+        if (signal && signal.aborted) {
+            return { status: 'aborted', httpStatus: 0, body: null, message: '' };
+        }
+        if (!response) {
+            return { status: 'network-error', httpStatus: 0, body: null, message: 'No response from operational service.' };
+        }
+
+        let body = null;
+        try {
+            body = await response.json();
+        } catch (_) {
+            body = null;
+        }
+
+        if (response.status === 200 && body && body.status === 'success') {
+            return { status: 'ok', httpStatus: 200, body, message: '' };
+        }
+        if (response.status === 401) {
+            return {
+                status: 'unauthenticated',
+                httpStatus: 401,
+                body,
+                message: (body && body.message) || 'Your operator session has expired. Please sign in again.',
+            };
+        }
+        if (response.status === 403) {
+            return {
+                status: 'forbidden',
+                httpStatus: 403,
+                body,
+                message: (body && body.message) || 'You are not authorized to access reservation operations.',
+            };
+        }
+        if (response.status === 422) {
+            return {
+                status: 'validation-error',
+                httpStatus: 422,
+                body,
+                message: (body && body.message) || 'One or more filter values are invalid.',
+            };
+        }
+        if (response.status === 429) {
+            return {
+                status: 'rate-limited',
+                httpStatus: 429,
+                body,
+                message: (body && body.message) || 'Too many requests. Please wait a moment and try again.',
+            };
+        }
+
+        return {
+            status: 'server-error',
+            httpStatus: response.status,
+            body,
+            message: (body && body.message) || 'Unable to load reservations right now.',
+        };
+    } catch (err) {
+        if (err && err.name === 'AbortError') {
+            return { status: 'aborted', httpStatus: 0, body: null, message: '' };
+        }
+        return {
+            status: 'network-error',
+            httpStatus: 0,
+            body: null,
+            message: 'Unable to reach the reservation server. Check your connection and try again.',
+        };
+    }
+}
+
+async function updateAdminReservationStatusViaApi(bookingCode, payload = {}, retryOnCsrf = true) {
+    const cleanCode = typeof bookingCode === 'string' ? bookingCode.trim().toUpperCase() : '';
+    const targetStatus = payload && typeof payload.status === 'string' ? payload.status.trim().toLowerCase() : '';
+    if (!isValidPublicBookingCode(cleanCode) || !targetStatus) {
+        return { status: 'validation-error', httpStatus: 422, reservation: null, body: null, message: 'Invalid booking code or target status.' };
+    }
+    if (typeof fetch !== 'function') {
+        return { status: 'network-error', httpStatus: 0, reservation: null, body: null, message: 'Network client is unavailable.' };
+    }
+
+    const csrfToken = await fetchAuthCsrfToken(!retryOnCsrf);
+    const headers = {
+        Accept: 'application/json',
+        'Content-Type': 'application/json',
+    };
+    if (csrfToken) {
+        headers['X-CSRF-TOKEN'] = csrfToken;
+    } else {
+        const xsrf = readXsrfCookieToken();
+        if (xsrf) headers['X-XSRF-TOKEN'] = xsrf;
+    }
+
+    const bodyPayload = {
+        status: targetStatus,
+    };
+    if (typeof payload.status_note === 'string' && payload.status_note.trim()) {
+        bodyPayload.status_note = payload.status_note.trim();
+    }
+    if (typeof payload.cancellation_reason === 'string' && payload.cancellation_reason.trim()) {
+        bodyPayload.cancellation_reason = payload.cancellation_reason.trim();
+    }
+
+    try {
+        const response = await fetch(`${resolveAdminReservationsApiUrl()}/${encodeURIComponent(cleanCode)}/status`, {
+            method: 'PATCH',
+            credentials: 'same-origin',
+            headers,
+            body: JSON.stringify(bodyPayload),
+        });
+        if (!response) {
+            return { status: 'network-error', httpStatus: 0, reservation: null, body: null, message: 'No response from operational service.' };
+        }
+
+        let body = null;
+        try {
+            body = await response.json();
+        } catch (_) {
+            body = null;
+        }
+
+        if (body && typeof body.csrf_token === 'string' && body.csrf_token.trim()) {
+            activeAuthCsrfToken = body.csrf_token.trim();
+        }
+
+        if (response.status === 419 && retryOnCsrf) {
+            activeAuthCsrfToken = '';
+            return updateAdminReservationStatusViaApi(cleanCode, payload, false);
+        }
+
+        const reservation = body && body.data ? body.data : null;
+
+        if (response.status === 200 && body && body.status === 'success' && reservation) {
+            return {
+                status: 'updated',
+                httpStatus: 200,
+                reservation,
+                body,
+                message: body.message || 'Reservation status updated.',
+            };
+        }
+        if (response.status === 409) {
+            return {
+                status: 'rejected-transition',
+                httpStatus: 409,
+                reservation,
+                body,
+                message: (body && body.message) || 'This reservation cannot be updated from its current status.',
+            };
+        }
+        if (response.status === 401) {
+            return {
+                status: 'unauthenticated',
+                httpStatus: 401,
+                reservation: null,
+                body,
+                message: (body && body.message) || 'Your operator session has expired. Please sign in again.',
+            };
+        }
+        if (response.status === 403) {
+            return {
+                status: 'forbidden',
+                httpStatus: 403,
+                reservation: null,
+                body,
+                message: (body && body.message) || 'You are not authorized to update this reservation.',
+            };
+        }
+        if (response.status === 404) {
+            return {
+                status: 'not-found',
+                httpStatus: 404,
+                reservation: null,
+                body,
+                message: (body && body.message) || 'Reservation not found.',
+            };
+        }
+        if (response.status === 422) {
+            return {
+                status: 'validation-error',
+                httpStatus: 422,
+                reservation: null,
+                body,
+                message: (body && body.message) || 'Validation error while updating reservation status.',
+            };
+        }
+        if (response.status === 429) {
+            return {
+                status: 'rate-limited',
+                httpStatus: 429,
+                reservation: null,
+                body,
+                message: (body && body.message) || 'Too many requests. Please wait a moment and try again.',
+            };
+        }
+
+        return {
+            status: 'server-error',
+            httpStatus: response.status,
+            reservation: null,
+            body,
+            message: (body && body.message) || 'Unable to update reservation status right now.',
+        };
+    } catch (_) {
+        return {
+            status: 'network-error',
+            httpStatus: 0,
+            reservation: null,
+            body: null,
+            message: 'Unable to reach the reservation server. Check your connection and try again.',
+        };
+    }
+}
+
+function getAdminActionDescriptor(targetStatus) {
+    switch (targetStatus) {
+        case 'confirmed':
+            return {
+                targetStatus: 'confirmed',
+                label: 'Confirm Reservation',
+                pendingLabel: 'Confirming…',
+                buttonClass: 'btn btn-primary py-2 px-4 text-xs',
+                requiresConfirmBox: false,
+            };
+        case 'completed':
+            return {
+                targetStatus: 'completed',
+                label: 'Complete / Check In',
+                pendingLabel: 'Completing…',
+                buttonClass: 'btn btn-primary py-2 px-4 text-xs',
+                requiresConfirmBox: true,
+                confirmTitle: 'Complete Reservation & Check In Guest',
+                confirmDesc: 'Marks this booking as completed. Completed reservations cannot be reopened.',
+                reasonLabel: 'Check-in / Completion Note (Optional)',
+                reasonPlaceholder: 'Optional arrival or table note (max 255 chars)',
+            };
+        case 'rejected':
+            return {
+                targetStatus: 'rejected',
+                label: 'Decline',
+                pendingLabel: 'Declining…',
+                buttonClass: 'btn btn-outline py-2 px-4 text-xs',
+                requiresConfirmBox: true,
+                confirmTitle: 'Decline Reservation Request',
+                confirmDesc: 'Declining informs the guest that this request cannot be accommodated and cannot be undone.',
+                reasonLabel: 'Decline Reason (Recommended, max 255 chars)',
+                reasonPlaceholder: 'e.g., Dining room fully booked for requested slot',
+            };
+        case 'no_show':
+            return {
+                targetStatus: 'no_show',
+                label: 'Mark No-Show',
+                pendingLabel: 'Recording…',
+                buttonClass: 'btn btn-outline py-2 px-4 text-xs',
+                requiresConfirmBox: true,
+                confirmTitle: 'Record Guest No-Show',
+                confirmDesc: 'Marks this confirmed reservation as a no-show and closes further check-in actions.',
+                reasonLabel: 'No-Show Note (Optional)',
+                reasonPlaceholder: 'e.g., Party did not arrive after 30 minutes',
+            };
+        case 'cancelled':
+            return {
+                targetStatus: 'cancelled',
+                label: 'Cancel Reservation',
+                pendingLabel: 'Cancelling…',
+                buttonClass: 'btn btn-outline py-2 px-4 text-xs',
+                requiresConfirmBox: true,
+                confirmTitle: 'Cancel Reservation on Behalf of Restaurant',
+                confirmDesc: 'Cancelling closes this booking permanently and records your operator role as the cancellation actor.',
+                reasonLabel: 'Cancellation Reason (Recommended, max 255 chars)',
+                reasonPlaceholder: 'e.g., Guest called to cancel or schedule conflict',
+            };
+        default:
+            return null;
+    }
+}
 
 function initAdmin() {
     const adminMain = $('.admin-main');
     if (!adminMain) return;
+
+    const ext = getDetailAndExploreExtension();
+    const homeNavLink = document.querySelector('[data-admin="nav-home-link"]');
+    if (homeNavLink) homeNavLink.setAttribute('href', `../index${ext}`);
+    const gateExploreLink = document.querySelector('[data-admin="gate-explore-link"]');
+    if (gateExploreLink) gateExploreLink.setAttribute('href', `explore${ext}`);
 
     const sidebarNav = $('.admin-nav');
     if (sidebarNav && !sidebarNav.dataset.adminBound) {
@@ -10174,45 +10664,756 @@ function initAdmin() {
                 const targetEl = document.getElementById(targetId);
                 if (targetEl) {
                     e.preventDefault();
-                    // Update active state in sidebar
                     navLinks.forEach(l => {
                         l.removeAttribute('aria-current');
                     });
                     link.setAttribute('aria-current', 'page');
 
-                    targetEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
-                    // Update URL hash without jumping
-                    window.history.replaceState(null, '', '#' + targetId);
+                    if (typeof targetEl.scrollIntoView === 'function') {
+                        targetEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                    }
+                    if (typeof window !== 'undefined' && window.history && typeof window.history.replaceState === 'function') {
+                        window.history.replaceState(null, '', '#' + targetId);
+                    }
                 }
             });
         });
     }
 
-    // Inert management action feedback
-    const managementSection = $('#management');
-    if (managementSection && !managementSection.dataset.actionsBound) {
-        managementSection.dataset.actionsBound = 'true';
-        const actionButtons = managementSection.querySelectorAll('button');
+    if (adminMain.dataset.adminPortalBound) return;
+    adminMain.dataset.adminPortalBound = 'true';
 
-        actionButtons.forEach(btn => {
-            btn.addEventListener('click', (e) => {
-                e.preventDefault();
-                const card = btn.closest('.card');
-                const actionTitle = (card && card.querySelector('h3')) ? card.querySelector('h3').textContent.trim() : 'This management feature';
+    // Reset module state on fresh page boot
+    adminPortalState.initialized = true;
+    adminPortalState.user = null;
+    adminPortalState.scope = null;
+    adminPortalState.reservations = [];
+    adminPortalState.restaurants = [];
+    adminPortalState.selectedBookingCode = '';
+    adminPortalState.pendingConfirmAction = null;
+    adminPortalState.inFlightActions = new Set();
+    adminPortalState.filters = { status: '', date: '', restaurant: '', q: '', page: 1 };
 
-                let notice = managementSection.querySelector('.admin-action-notice');
-                if (!notice) {
-                    notice = document.createElement('div');
-                    notice.className = 'admin-action-notice auth-status-banner mt-6';
-                    notice.setAttribute('role', 'status');
-                    notice.setAttribute('aria-live', 'polite');
-                    managementSection.appendChild(notice);
-                }
-                notice.innerHTML = `<div style="font-weight: 600; margin-bottom: 4px; color: var(--color-primary, #C85C3A);">Demonstration Preview</div><div><strong>${actionTitle}</strong> is a demonstration interface. Backend administrative API endpoints and live data synchronization are scheduled for the upcoming phase.</div>`;
-                notice.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    const els = {
+        sidebarRole: document.querySelector('[data-admin="sidebar-role"]'),
+        pageTitle: document.querySelector('[data-admin="page-title"]'),
+        pageSubtitle: document.querySelector('[data-admin="page-subtitle"]'),
+        topbarCrudBtn: document.querySelector('[data-admin="topbar-crud-btn"]'),
+        refreshBtn: document.querySelector('[data-admin="refresh-btn"]'),
+        logoutBtn: document.querySelector('[data-admin="logout-btn"]'),
+        topbarSignInBtn: document.querySelector('[data-admin="topbar-signin-btn"]'),
+        accessGate: document.querySelector('[data-admin="access-gate"]'),
+        gateBadge: document.querySelector('[data-admin="gate-badge"]'),
+        gateTitle: document.querySelector('[data-admin="gate-title"]'),
+        gateMessage: document.querySelector('[data-admin="gate-message"]'),
+        gateActions: document.querySelector('[data-admin="gate-actions"]'),
+        gateSignInLink: document.querySelector('[data-admin="gate-signin-link"]'),
+        gateDashboardLink: document.querySelector('[data-admin="gate-dashboard-link"]'),
+        workspace: document.querySelector('[data-admin="workspace"]'),
+        scopePill: document.querySelector('[data-admin="scope-pill"]'),
+        scopeRoleLabel: document.querySelector('[data-admin="scope-role-label"]'),
+        scopeRestName: document.querySelector('[data-admin="scope-restaurant-name"]'),
+        scopeDesc: document.querySelector('[data-admin="scope-description"]'),
+        countTotal: document.querySelector('[data-admin="count-total"]'),
+        countPending: document.querySelector('[data-admin="count-pending"]'),
+        countConfirmed: document.querySelector('[data-admin="count-confirmed"]'),
+        countCompleted: document.querySelector('[data-admin="count-completed"]'),
+        countRejected: document.querySelector('[data-admin="count-rejected"]'),
+        countCancelled: document.querySelector('[data-admin="count-cancelled"]'),
+        countNoShow: document.querySelector('[data-admin="count-noshow"]'),
+        queueMeta: document.querySelector('[data-admin="queue-meta"]'),
+        feedback: document.querySelector('[data-admin="feedback"]'),
+        filterForm: document.querySelector('[data-admin="filter-form"]'),
+        restFilterGroup: document.querySelector('[data-admin="restaurant-filter-group"]'),
+        filterRestSelect: document.querySelector('[data-admin="filter-restaurant"]'),
+        filterStatusSelect: document.querySelector('[data-admin="filter-status"]'),
+        filterDateInput: document.querySelector('[data-admin="filter-date"]'),
+        filterSearchInput: document.querySelector('[data-admin="filter-search"]'),
+        resetFiltersBtn: document.querySelector('[data-admin="reset-filters-btn"]'),
+        listLoading: document.querySelector('[data-admin="list-loading"]'),
+        listError: document.querySelector('[data-admin="list-error"]'),
+        listErrorText: document.querySelector('[data-admin="list-error-text"]'),
+        listRetryBtn: document.querySelector('[data-admin="list-retry-btn"]'),
+        listEmpty: document.querySelector('[data-admin="list-empty"]'),
+        listEmptyDesc: document.querySelector('[data-admin="list-empty-desc"]'),
+        reservationList: document.querySelector('[data-admin="reservation-list"]'),
+        pagination: document.querySelector('[data-admin="pagination"]'),
+        pagePrevBtn: document.querySelector('[data-admin="page-prev-btn"]'),
+        pageNextBtn: document.querySelector('[data-admin="page-next-btn"]'),
+        pageInfo: document.querySelector('[data-admin="page-info"]'),
+        detailCode: document.querySelector('[data-admin="detail-code"]'),
+        detailBadge: document.querySelector('[data-admin="detail-status-badge"]'),
+        detailPlaceholder: document.querySelector('[data-admin="detail-placeholder"]'),
+        detailBody: document.querySelector('[data-admin="detail-body"]'),
+        detailRest: document.querySelector('[data-admin="detail-restaurant"]'),
+        detailGuest: document.querySelector('[data-admin="detail-guest"]'),
+        detailPhone: document.querySelector('[data-admin="detail-phone"]'),
+        detailEmail: document.querySelector('[data-admin="detail-email"]'),
+        detailSchedule: document.querySelector('[data-admin="detail-schedule"]'),
+        detailGuests: document.querySelector('[data-admin="detail-guests"]'),
+        detailNotes: document.querySelector('[data-admin="detail-notes"]'),
+        detailConfirmedAt: document.querySelector('[data-admin="detail-confirmed-at"]'),
+        detailStatusNote: document.querySelector('[data-admin="detail-status-note"]'),
+        detailCancelLabel: document.querySelector('[data-admin="detail-cancel-label"]'),
+        detailCancelInfo: document.querySelector('[data-admin="detail-cancel-info"]'),
+        detailNoteGroup: document.querySelector('[data-admin="detail-note-group"]'),
+        detailNoteInput: document.querySelector('[data-admin="detail-note-input"]'),
+        detailActions: document.querySelector('[data-admin="detail-actions"]'),
+        confirmBox: document.querySelector('[data-admin="action-confirm-box"]'),
+        confirmTitle: document.querySelector('[data-admin="action-confirm-title"]'),
+        confirmDesc: document.querySelector('[data-admin="action-confirm-desc"]'),
+        confirmReasonLabel: document.querySelector('[data-admin="action-confirm-reason-label"]'),
+        confirmReasonInput: document.querySelector('[data-admin="action-confirm-reason"]'),
+        confirmSubmitBtn: document.querySelector('[data-admin="action-confirm-submit"]'),
+        confirmCancelBtn: document.querySelector('[data-admin="action-confirm-cancel"]'),
+        detailTerminalHint: document.querySelector('[data-admin="detail-terminal-hint"]'),
+    };
+
+    function showAdminFeedback(message, kind = 'info') {
+        if (!els.feedback) return;
+        if (!message) {
+            els.feedback.textContent = '';
+            els.feedback.style.display = 'none';
+            els.feedback.removeAttribute('data-feedback-kind');
+            return;
+        }
+        els.feedback.textContent = message;
+        els.feedback.setAttribute('data-feedback-kind', kind);
+        els.feedback.style.display = '';
+    }
+
+    function showAccessGate(mode, messageOverride = '') {
+        adminPortalState.reservations = [];
+        adminPortalState.selectedBookingCode = '';
+        adminPortalState.pendingConfirmAction = null;
+
+        if (els.workspace) {
+            els.workspace.style.display = 'none';
+            els.workspace.setAttribute('aria-hidden', 'true');
+        }
+        if (els.accessGate) {
+            els.accessGate.style.display = '';
+        }
+
+        const isSignedInCustomer = mode === 'forbidden' || mode === 'customer';
+        if (els.topbarCrudBtn) els.topbarCrudBtn.style.display = 'none';
+        if (els.refreshBtn) els.refreshBtn.style.display = 'none';
+        if (els.logoutBtn) els.logoutBtn.style.display = isSignedInCustomer ? '' : 'none';
+        if (els.topbarSignInBtn) els.topbarSignInBtn.style.display = isSignedInCustomer ? 'none' : '';
+
+        if (mode === 'loading') {
+            if (els.gateBadge) els.gateBadge.textContent = 'Session Check';
+            if (els.gateTitle) els.gateTitle.textContent = 'Verifying operator session…';
+            if (els.gateMessage) els.gateMessage.textContent = 'Checking your authenticated BiteMap role and restaurant access permissions.';
+            if (els.gateActions) els.gateActions.style.display = 'none';
+            return;
+        }
+
+        if (els.gateActions) els.gateActions.style.display = 'flex';
+
+        if (isSignedInCustomer) {
+            if (els.gateBadge) els.gateBadge.textContent = 'Access Restricted';
+            if (els.gateTitle) els.gateTitle.textContent = 'Staff or Administrator Role Required';
+            if (els.gateMessage) {
+                els.gateMessage.textContent = messageOverride || 'Your current account is registered as a Customer and cannot access restaurant reservation operations.';
+            }
+            if (els.gateSignInLink) els.gateSignInLink.style.display = 'none';
+            if (els.gateDashboardLink) els.gateDashboardLink.style.display = '';
+            return;
+        }
+
+        if (mode === 'network-error') {
+            if (els.gateBadge) els.gateBadge.textContent = 'Service Unavailable';
+            if (els.gateTitle) els.gateTitle.textContent = 'Unable to Verify Operator Session';
+            if (els.gateMessage) {
+                els.gateMessage.textContent = messageOverride || 'The authentication service could not be reached right now. Please try again.';
+            }
+            if (els.gateSignInLink) els.gateSignInLink.style.display = '';
+            if (els.gateDashboardLink) els.gateDashboardLink.style.display = '';
+            return;
+        }
+
+        if (els.sidebarRole) els.sidebarRole.textContent = 'Portal';
+        if (els.pageSubtitle) els.pageSubtitle.textContent = 'Verify your operator session to manage incoming and confirmed guest reservations.';
+        if (els.gateBadge) els.gateBadge.textContent = 'Sign-In Required';
+        if (els.gateTitle) els.gateTitle.textContent = 'Operator Sign-In Required';
+        if (els.gateMessage) {
+            els.gateMessage.textContent = messageOverride || 'Please sign in with an authorized Restaurant Staff or Administrator account to view and manage reservations.';
+        }
+        if (els.gateSignInLink) els.gateSignInLink.style.display = '';
+        if (els.gateDashboardLink) els.gateDashboardLink.style.display = '';
+    }
+
+    function formatDisplayTimestamp(isoString) {
+        if (!isoString || typeof isoString !== 'string') return '—';
+        const d = new Date(isoString);
+        if (Number.isNaN(d.getTime())) return isoString;
+        try {
+            return new Intl.DateTimeFormat('en-GB', {
+                timeZone: 'Asia/Jakarta',
+                day: '2-digit',
+                month: 'short',
+                year: 'numeric',
+                hour: '2-digit',
+                minute: '2-digit',
+                hour12: false,
+            }).format(d) + ' WIB';
+        } catch (_) {
+            return isoString;
+        }
+    }
+
+    function closeActionConfirmBox() {
+        adminPortalState.pendingConfirmAction = null;
+        if (els.confirmBox) els.confirmBox.style.display = 'none';
+        if (els.confirmReasonInput) els.confirmReasonInput.value = '';
+        if (els.confirmSubmitBtn) {
+            els.confirmSubmitBtn.disabled = false;
+            els.confirmSubmitBtn.textContent = 'Confirm Action';
+        }
+    }
+
+    function renderAdminSummaryAndScope() {
+        const user = adminPortalState.user;
+        const scope = adminPortalState.scope || {};
+        const role = (scope.role || (user && user.role) || 'staff').toLowerCase();
+        const isAdmin = role === 'admin';
+
+        if (els.sidebarRole) els.sidebarRole.textContent = isAdmin ? 'Admin' : 'Staff';
+        if (els.pageTitle) els.pageTitle.textContent = 'Reservation Operations';
+        if (els.pageSubtitle && user) {
+            const restName = scope.restaurant_name || user.restaurant_name || '';
+            els.pageSubtitle.textContent = isAdmin
+                ? `Signed in as ${user.name || 'Administrator'} (Administrator • Cross-restaurant view)`
+                : `Signed in as ${user.name || 'Staff'} (${restName ? `Staff • ${restName}` : 'Staff • No restaurant assigned'})`;
+        }
+
+        if (els.scopePill) els.scopePill.textContent = isAdmin ? 'Administrator Scope' : 'Staff Scope';
+        if (els.scopeRoleLabel) els.scopeRoleLabel.textContent = isAdmin ? 'Cross-Restaurant Access' : 'Assigned Restaurant';
+
+        if (isAdmin) {
+            if (els.scopeRestName) els.scopeRestName.textContent = 'All Partner Restaurants';
+            if (els.scopeDesc) els.scopeDesc.textContent = 'Filter reservations across any restaurant and perform lifecycle updates. Manage restaurant listings via /backend/restaurants.';
+        } else {
+            const assignedName = scope.restaurant_name || (user && user.restaurant_name) || 'No Assigned Restaurant';
+            const assignedSlug = scope.restaurant_slug || (user && user.restaurant_slug) || '';
+            if (els.scopeRestName) els.scopeRestName.textContent = assignedName;
+            if (els.scopeDesc) {
+                els.scopeDesc.textContent = assignedSlug
+                    ? `Strictly scoped to ${assignedName} (${assignedSlug}). Requests outside your restaurant are blocked by server policy.`
+                    : 'No restaurant is currently assigned to your staff account. Contact an administrator to assign your venue.';
+            }
+        }
+
+        if (els.restFilterGroup) {
+            els.restFilterGroup.style.display = isAdmin ? '' : 'none';
+        }
+        if (isAdmin && els.filterRestSelect) {
+            const prevVal = adminPortalState.filters.restaurant || '';
+            els.filterRestSelect.innerHTML = '';
+            const allOpt = document.createElement('option');
+            allOpt.value = '';
+            allOpt.textContent = 'All Restaurants';
+            els.filterRestSelect.appendChild(allOpt);
+            (adminPortalState.restaurants || []).forEach(r => {
+                if (!r || !r.slug) return;
+                const opt = document.createElement('option');
+                opt.value = r.slug;
+                opt.textContent = r.name || r.slug;
+                els.filterRestSelect.appendChild(opt);
             });
+            els.filterRestSelect.value = prevVal;
+        }
+
+        const sum = adminPortalState.summary || {};
+        if (els.countTotal) els.countTotal.textContent = String(sum.total ?? 0);
+        if (els.countPending) els.countPending.textContent = String(sum.pending ?? 0);
+        if (els.countConfirmed) els.countConfirmed.textContent = String(sum.confirmed ?? 0);
+        if (els.countCompleted) els.countCompleted.textContent = String(sum.completed ?? 0);
+        if (els.countRejected) els.countRejected.textContent = String(sum.rejected ?? 0);
+        if (els.countCancelled) els.countCancelled.textContent = String(sum.cancelled ?? 0);
+        if (els.countNoShow) els.countNoShow.textContent = String(sum.no_show ?? 0);
+    }
+
+    function renderSelectedReservationDetail() {
+        closeActionConfirmBox();
+
+        const selected = adminPortalState.reservations.find(
+            r => r && r.booking_code === adminPortalState.selectedBookingCode
+        ) || null;
+
+        if (!selected) {
+            if (els.detailCode) els.detailCode.textContent = 'Select a reservation';
+            if (els.detailBadge) els.detailBadge.style.display = 'none';
+            if (els.detailPlaceholder) els.detailPlaceholder.style.display = '';
+            if (els.detailBody) els.detailBody.style.display = 'none';
+            return;
+        }
+
+        const pres = getReservationStatusPresentation(selected.status);
+        const restObj = (selected.restaurant && typeof selected.restaurant === 'object') ? selected.restaurant : null;
+        const restName = (restObj && restObj.name) || selected.restaurant_name || '—';
+        const cleanDate = typeof selected.date === 'string' ? selected.date.trim() : '';
+        const formattedDate = isValidReservationDateString(cleanDate) ? formatReservationDateDisplay(cleanDate) : (cleanDate || '—');
+        const guestsCount = selected.guests ? (String(selected.guests) === '1' ? '1 Guest' : `${selected.guests} Guests`) : '—';
+
+        if (els.detailPlaceholder) els.detailPlaceholder.style.display = 'none';
+        if (els.detailBody) els.detailBody.style.display = 'flex';
+        if (els.detailCode) els.detailCode.textContent = selected.booking_code || '—';
+        if (els.detailBadge) {
+            els.detailBadge.className = pres.dashboardBadgeClass;
+            els.detailBadge.textContent = pres.dashboardBadgeLabel;
+            els.detailBadge.style.display = '';
+        }
+
+        if (els.detailRest) els.detailRest.textContent = restName;
+        if (els.detailGuest) els.detailGuest.textContent = selected.name || '—';
+        if (els.detailPhone) els.detailPhone.textContent = selected.phone || '—';
+        if (els.detailEmail) els.detailEmail.textContent = selected.email || '—';
+        if (els.detailSchedule) els.detailSchedule.textContent = `${formattedDate} • ${selected.time || '—'}`;
+        if (els.detailGuests) els.detailGuests.textContent = guestsCount;
+        if (els.detailNotes) els.detailNotes.textContent = selected.notes || 'None';
+        if (els.detailConfirmedAt) els.detailConfirmedAt.textContent = formatDisplayTimestamp(selected.confirmed_at);
+        if (els.detailStatusNote) els.detailStatusNote.textContent = selected.status_note || '—';
+
+        if (els.detailCancelLabel && els.detailCancelInfo) {
+            if (selected.status === 'cancelled' || selected.cancellation_reason || selected.cancelled_at) {
+                const parts = [];
+                if (selected.cancelled_by) parts.push(`by ${selected.cancelled_by}`);
+                if (selected.cancelled_at) parts.push(formatDisplayTimestamp(selected.cancelled_at));
+                if (selected.cancellation_reason) parts.push(`Reason: ${selected.cancellation_reason}`);
+                els.detailCancelLabel.textContent = selected.status === 'rejected' ? 'Decline Reason' : 'Cancellation';
+                els.detailCancelInfo.textContent = parts.join(' • ') || '—';
+                els.detailCancelLabel.style.display = '';
+                els.detailCancelInfo.style.display = '';
+            } else {
+                els.detailCancelLabel.style.display = 'none';
+                els.detailCancelInfo.style.display = 'none';
+            }
+        }
+
+        const allowed = Array.isArray(selected.allowed_transitions) ? selected.allowed_transitions : [];
+        const isLocked = adminPortalState.inFlightActions.has(selected.booking_code);
+
+        if (els.detailNoteGroup) {
+            els.detailNoteGroup.style.display = allowed.length > 0 ? '' : 'none';
+        }
+        if (els.detailTerminalHint) {
+            els.detailTerminalHint.style.display = allowed.length === 0 ? '' : 'none';
+        }
+
+        if (els.detailActions) {
+            els.detailActions.innerHTML = '';
+            allowed.forEach(targetStatus => {
+                const desc = getAdminActionDescriptor(targetStatus);
+                if (!desc) return;
+                const btn = document.createElement('button');
+                btn.type = 'button';
+                btn.className = desc.buttonClass;
+                btn.setAttribute('data-admin-action', targetStatus);
+                btn.setAttribute('data-booking-code', selected.booking_code);
+                btn.disabled = isLocked;
+                btn.textContent = desc.label;
+
+                btn.addEventListener('click', () => {
+                    if (adminPortalState.inFlightActions.has(selected.booking_code)) return;
+                    if (!desc.requiresConfirmBox) {
+                        const noteVal = els.detailNoteInput ? els.detailNoteInput.value.trim() : '';
+                        executeAdminTransition(selected.booking_code, targetStatus, noteVal, '');
+                        return;
+                    }
+                    adminPortalState.pendingConfirmAction = {
+                        bookingCode: selected.booking_code,
+                        targetStatus,
+                    };
+                    if (els.confirmTitle) els.confirmTitle.textContent = desc.confirmTitle;
+                    if (els.confirmDesc) els.confirmDesc.textContent = desc.confirmDesc;
+                    if (els.confirmReasonLabel) els.confirmReasonLabel.textContent = desc.reasonLabel;
+                    if (els.confirmReasonInput) {
+                        els.confirmReasonInput.setAttribute('placeholder', desc.reasonPlaceholder);
+                        els.confirmReasonInput.value = els.detailNoteInput ? els.detailNoteInput.value.trim() : '';
+                    }
+                    if (els.confirmBox) els.confirmBox.style.display = 'flex';
+                    if (els.confirmReasonInput && typeof els.confirmReasonInput.focus === 'function') {
+                        els.confirmReasonInput.focus();
+                    }
+                });
+
+                els.detailActions.appendChild(btn);
+            });
+        }
+    }
+
+    function renderAdminReservationsList() {
+        const list = adminPortalState.reservations || [];
+        const meta = adminPortalState.meta || { current_page: 1, last_page: 1, per_page: 20, total: list.length };
+
+        if (els.queueMeta) {
+            els.queueMeta.textContent = `Showing ${list.length} of ${meta.total ?? list.length} matching reservation${(meta.total ?? list.length) === 1 ? '' : 's'}`;
+        }
+
+        if (els.reservationList) {
+            els.reservationList.innerHTML = '';
+        }
+
+        if (list.length === 0) {
+            if (els.listEmpty) els.listEmpty.style.display = 'flex';
+            if (els.pagination) els.pagination.style.display = 'none';
+            adminPortalState.selectedBookingCode = '';
+            renderSelectedReservationDetail();
+            return;
+        }
+
+        if (els.listEmpty) els.listEmpty.style.display = 'none';
+
+        if (!adminPortalState.selectedBookingCode || !list.some(r => r.booking_code === adminPortalState.selectedBookingCode)) {
+            adminPortalState.selectedBookingCode = list[0].booking_code;
+        }
+
+        if (els.reservationList) {
+            const frag = document.createDocumentFragment();
+            list.forEach(rec => {
+                const pres = getReservationStatusPresentation(rec.status);
+                const isSelected = rec.booking_code === adminPortalState.selectedBookingCode;
+                const restObj = (rec.restaurant && typeof rec.restaurant === 'object') ? rec.restaurant : null;
+                const restName = (restObj && restObj.name) || rec.restaurant_name || 'Restaurant';
+                const cleanDate = typeof rec.date === 'string' ? rec.date.trim() : '';
+                const formattedDate = isValidReservationDateString(cleanDate) ? formatReservationDateDisplay(cleanDate) : (cleanDate || '—');
+                const guestsLabel = rec.guests ? (String(rec.guests) === '1' ? '1 Guest' : `${rec.guests} Guests`) : '—';
+
+                const li = document.createElement('li');
+                li.className = `card p-4 bg-white rounded-2xl border shadow-xs flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 transition-colors ${isSelected ? 'border-terracotta' : 'border-dark/15'}`;
+                li.setAttribute('data-booking-code', rec.booking_code);
+                if (isSelected) li.setAttribute('data-selected', 'true');
+
+                const left = document.createElement('div');
+                left.className = 'min-w-0';
+
+                const topRow = document.createElement('div');
+                topRow.className = 'inline-flex items-center gap-2 mb-1 flex-wrap';
+
+                const badge = document.createElement('span');
+                badge.className = pres.dashboardBadgeClass;
+                badge.textContent = pres.dashboardBadgeLabel;
+
+                const codeEl = document.createElement('span');
+                codeEl.className = 'text-xs font-bold text-dark tracking-wide';
+                codeEl.textContent = rec.booking_code;
+
+                topRow.appendChild(badge);
+                topRow.appendChild(codeEl);
+
+                const nameEl = document.createElement('h3');
+                nameEl.className = 'text-base font-bold text-dark mb-0.5';
+                nameEl.textContent = `${rec.name || 'Guest'} • ${restName}`;
+
+                const scheduleEl = document.createElement('p');
+                scheduleEl.className = 'text-xs text-dark/70 m-0';
+                scheduleEl.textContent = `${formattedDate} • ${rec.time || '—'} • ${guestsLabel}`;
+
+                left.appendChild(topRow);
+                left.appendChild(nameEl);
+                left.appendChild(scheduleEl);
+
+                const right = document.createElement('div');
+                right.className = 'flex flex-wrap gap-2 shrink-0';
+
+                const inspectBtn = document.createElement('button');
+                inspectBtn.type = 'button';
+                inspectBtn.className = isSelected ? 'btn btn-primary py-2 px-4 text-xs' : 'btn btn-outline py-2 px-4 text-xs';
+                inspectBtn.setAttribute('data-admin-select', rec.booking_code);
+                inspectBtn.setAttribute('aria-pressed', isSelected ? 'true' : 'false');
+                inspectBtn.textContent = isSelected ? 'Selected' : 'Manage';
+                inspectBtn.addEventListener('click', () => {
+                    adminPortalState.selectedBookingCode = rec.booking_code;
+                    renderAdminReservationsList();
+                });
+
+                right.appendChild(inspectBtn);
+                li.appendChild(left);
+                li.appendChild(right);
+                frag.appendChild(li);
+            });
+            els.reservationList.appendChild(frag);
+        }
+
+        if (els.pagination) {
+            const currentPage = Number(meta.current_page || 1);
+            const lastPage = Number(meta.last_page || 1);
+            els.pagination.style.display = lastPage > 1 ? 'flex' : 'none';
+            if (els.pageInfo) els.pageInfo.textContent = `Page ${currentPage} of ${lastPage} (${meta.total ?? list.length} total)`;
+            if (els.pagePrevBtn) els.pagePrevBtn.disabled = currentPage <= 1;
+            if (els.pageNextBtn) els.pageNextBtn.disabled = currentPage >= lastPage;
+        }
+
+        renderSelectedReservationDetail();
+    }
+
+    async function loadAdminReservations(options = {}) {
+        const requestSeq = ++adminPortalState.loadSeq;
+        if (ADMIN_ABORT_REF.controller && typeof ADMIN_ABORT_REF.controller.abort === 'function') {
+            ADMIN_ABORT_REF.controller.abort();
+        }
+        ADMIN_ABORT_REF.controller = typeof AbortController === 'function' ? new AbortController() : null;
+        const signal = ADMIN_ABORT_REF.controller ? ADMIN_ABORT_REF.controller.signal : null;
+
+        adminPortalState.loading = true;
+        if (els.listLoading) els.listLoading.style.display = '';
+        if (els.listError) els.listError.style.display = 'none';
+        if (els.listEmpty) els.listEmpty.style.display = 'none';
+        if (els.refreshBtn) {
+            els.refreshBtn.disabled = true;
+            els.refreshBtn.textContent = 'Refreshing…';
+        }
+
+        const outcome = await fetchAdminReservationsFromApi(adminPortalState.filters, signal);
+
+        if (outcome.status === 'aborted' || requestSeq !== adminPortalState.loadSeq) {
+            return null;
+        }
+
+        adminPortalState.loading = false;
+        if (els.listLoading) els.listLoading.style.display = 'none';
+        if (els.refreshBtn) {
+            els.refreshBtn.disabled = false;
+            els.refreshBtn.textContent = 'Refresh';
+        }
+
+        if (outcome.status === 'ok' && outcome.body) {
+            adminPortalState.scope = outcome.body.scope || adminPortalState.scope;
+            adminPortalState.summary = outcome.body.summary || adminPortalState.summary;
+            adminPortalState.restaurants = Array.isArray(outcome.body.restaurants) ? outcome.body.restaurants : [];
+            adminPortalState.meta = outcome.body.meta || { current_page: 1, last_page: 1, per_page: 20, total: 0 };
+            adminPortalState.reservations = Array.isArray(outcome.body.data) ? outcome.body.data : [];
+
+            if (!options.preserveFeedback && els.feedback && els.feedback.getAttribute('data-feedback-kind') === 'error') {
+                showAdminFeedback('', 'info');
+            }
+            renderAdminSummaryAndScope();
+            renderAdminReservationsList();
+            return adminPortalState.reservations;
+        }
+
+        if (outcome.status === 'unauthenticated') {
+            showAccessGate('unauthenticated', outcome.message);
+            return null;
+        }
+        if (outcome.status === 'forbidden') {
+            showAccessGate('forbidden', outcome.message);
+            return null;
+        }
+
+        if (els.listError) els.listError.style.display = 'flex';
+        if (els.listErrorText) els.listErrorText.textContent = outcome.message || 'Unable to load reservations.';
+        return null;
+    }
+
+    async function executeAdminTransition(bookingCode, targetStatus, noteText, reasonText) {
+        if (adminPortalState.inFlightActions.has(bookingCode)) return;
+        adminPortalState.inFlightActions.add(bookingCode);
+
+        const desc = getAdminActionDescriptor(targetStatus);
+        if (els.detailActions) {
+            els.detailActions.querySelectorAll('button').forEach(btn => {
+                btn.disabled = true;
+                if (btn.getAttribute('data-admin-action') === targetStatus && desc) {
+                    btn.textContent = desc.pendingLabel;
+                }
+            });
+        }
+        if (els.confirmSubmitBtn && adminPortalState.pendingConfirmAction) {
+            els.confirmSubmitBtn.disabled = true;
+            els.confirmSubmitBtn.textContent = 'Submitting…';
+        }
+
+        const payload = { status: targetStatus };
+        if (targetStatus === 'cancelled' || targetStatus === 'rejected') {
+            if (reasonText) {
+                payload.cancellation_reason = reasonText;
+                payload.status_note = reasonText;
+            }
+        } else if (noteText || reasonText) {
+            payload.status_note = reasonText || noteText;
+        }
+
+        const outcome = await updateAdminReservationStatusViaApi(bookingCode, payload);
+        adminPortalState.inFlightActions.delete(bookingCode);
+
+        if (outcome.status === 'unauthenticated') {
+            showAccessGate('unauthenticated', outcome.message);
+            return;
+        }
+        if (outcome.status === 'forbidden') {
+            closeActionConfirmBox();
+            showAdminFeedback(outcome.message, 'error');
+            renderSelectedReservationDetail();
+            return;
+        }
+
+        if (outcome.status === 'updated' && outcome.reservation) {
+            closeActionConfirmBox();
+            if (els.detailNoteInput) els.detailNoteInput.value = '';
+            showAdminFeedback(outcome.message || 'Reservation status updated.', 'success');
+            adminPortalState.selectedBookingCode = outcome.reservation.booking_code;
+            await loadAdminReservations({ preserveFeedback: true });
+            return;
+        }
+
+        if (outcome.status === 'rejected-transition') {
+            closeActionConfirmBox();
+            showAdminFeedback(outcome.message, 'error');
+            await loadAdminReservations({ preserveFeedback: true });
+            return;
+        }
+
+        closeActionConfirmBox();
+        showAdminFeedback(outcome.message || 'Unable to update reservation status.', 'error');
+        renderSelectedReservationDetail();
+    }
+
+    // Bind interactive controls cleanly
+    if (els.filterForm) {
+        els.filterForm.addEventListener('submit', (e) => {
+            e.preventDefault();
+            adminPortalState.filters.status = els.filterStatusSelect ? els.filterStatusSelect.value : '';
+            adminPortalState.filters.date = els.filterDateInput ? els.filterDateInput.value : '';
+            adminPortalState.filters.restaurant = els.filterRestSelect ? els.filterRestSelect.value : '';
+            adminPortalState.filters.q = els.filterSearchInput ? els.filterSearchInput.value.trim() : '';
+            adminPortalState.filters.page = 1;
+            showAdminFeedback('', 'info');
+            loadAdminReservations();
         });
     }
+    [els.filterStatusSelect, els.filterRestSelect, els.filterDateInput].forEach(ctrl => {
+        if (!ctrl) return;
+        ctrl.addEventListener('change', () => {
+            adminPortalState.filters.status = els.filterStatusSelect ? els.filterStatusSelect.value : '';
+            adminPortalState.filters.date = els.filterDateInput ? els.filterDateInput.value : '';
+            adminPortalState.filters.restaurant = els.filterRestSelect ? els.filterRestSelect.value : '';
+            adminPortalState.filters.q = els.filterSearchInput ? els.filterSearchInput.value.trim() : '';
+            adminPortalState.filters.page = 1;
+            loadAdminReservations();
+        });
+    });
+
+    if (els.resetFiltersBtn) {
+        els.resetFiltersBtn.addEventListener('click', () => {
+            if (els.filterStatusSelect) els.filterStatusSelect.value = '';
+            if (els.filterDateInput) els.filterDateInput.value = '';
+            if (els.filterRestSelect) els.filterRestSelect.value = '';
+            if (els.filterSearchInput) els.filterSearchInput.value = '';
+            adminPortalState.filters = { status: '', date: '', restaurant: '', q: '', page: 1 };
+            showAdminFeedback('', 'info');
+            loadAdminReservations();
+        });
+    }
+
+    document.querySelectorAll('[data-admin-summary]').forEach(cardBtn => {
+        cardBtn.addEventListener('click', () => {
+            const rawTarget = cardBtn.getAttribute('data-admin-summary') || 'all';
+            const mapped = rawTarget === 'all' ? '' : rawTarget;
+            if (els.filterStatusSelect) els.filterStatusSelect.value = mapped;
+            adminPortalState.filters.status = mapped;
+            adminPortalState.filters.page = 1;
+            loadAdminReservations();
+        });
+    });
+
+    if (els.refreshBtn) {
+        els.refreshBtn.addEventListener('click', () => {
+            showAdminFeedback('', 'info');
+            loadAdminReservations();
+        });
+    }
+    if (els.listRetryBtn) {
+        els.listRetryBtn.addEventListener('click', () => {
+            loadAdminReservations();
+        });
+    }
+    if (els.pagePrevBtn) {
+        els.pagePrevBtn.addEventListener('click', () => {
+            if (adminPortalState.filters.page > 1) {
+                adminPortalState.filters.page -= 1;
+                loadAdminReservations();
+            }
+        });
+    }
+    if (els.pageNextBtn) {
+        els.pageNextBtn.addEventListener('click', () => {
+            const lastPage = Number((adminPortalState.meta && adminPortalState.meta.last_page) || 1);
+            if (adminPortalState.filters.page < lastPage) {
+                adminPortalState.filters.page += 1;
+                loadAdminReservations();
+            }
+        });
+    }
+    if (els.confirmCancelBtn) {
+        els.confirmCancelBtn.addEventListener('click', () => {
+            closeActionConfirmBox();
+        });
+    }
+    if (els.confirmSubmitBtn) {
+        els.confirmSubmitBtn.addEventListener('click', () => {
+            const pending = adminPortalState.pendingConfirmAction;
+            if (!pending) return;
+            const reasonVal = els.confirmReasonInput ? els.confirmReasonInput.value.trim() : '';
+            const noteVal = els.detailNoteInput ? els.detailNoteInput.value.trim() : '';
+            executeAdminTransition(pending.bookingCode, pending.targetStatus, noteVal, reasonVal);
+        });
+    }
+    if (els.logoutBtn) {
+        els.logoutBtn.addEventListener('click', async () => {
+            if (els.logoutBtn.disabled) return;
+            els.logoutBtn.disabled = true;
+            els.logoutBtn.textContent = 'Signing Out…';
+            const res = await logoutViaApi();
+            els.logoutBtn.disabled = false;
+            els.logoutBtn.textContent = 'Sign Out';
+            if (res.status === 'logged-out') {
+                adminPortalState.user = null;
+                showAccessGate('unauthenticated', 'You have signed out. Sign in with an operator account to manage reservations.');
+            } else {
+                showAdminFeedback(res.message || 'Unable to sign out.', 'error');
+            }
+        });
+    }
+
+    // Bootstrap authenticated operator session immediately
+    showAccessGate('loading');
+    fetchCurrentAuthUser().then(authOutcome => {
+        if (authOutcome.status === 'authenticated' && authOutcome.user) {
+            adminPortalState.user = authOutcome.user;
+            const role = typeof authOutcome.user.role === 'string'
+                ? authOutcome.user.role.trim().toLowerCase()
+                : 'customer';
+
+            if (role !== 'admin' && role !== 'staff') {
+                showAccessGate('customer');
+                return;
+            }
+
+            if (els.accessGate) els.accessGate.style.display = 'none';
+            if (els.workspace) {
+                els.workspace.style.display = 'flex';
+                els.workspace.removeAttribute('aria-hidden');
+            }
+            if (els.topbarCrudBtn) els.topbarCrudBtn.style.display = '';
+            if (els.refreshBtn) els.refreshBtn.style.display = '';
+            if (els.logoutBtn) els.logoutBtn.style.display = '';
+            if (els.topbarSignInBtn) els.topbarSignInBtn.style.display = 'none';
+
+            renderAdminSummaryAndScope();
+            loadAdminReservations();
+            return;
+        }
+
+        if (authOutcome.status === 'network-error') {
+            showAccessGate('network-error', authOutcome.message);
+            return;
+        }
+
+        showAccessGate('unauthenticated');
+    });
 }
 
 // ==========================================

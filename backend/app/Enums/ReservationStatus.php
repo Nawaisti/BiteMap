@@ -11,6 +11,29 @@ enum ReservationStatus: string
     case Completed = 'completed';
     case NoShow = 'no_show';
 
+    public function label(): string
+    {
+        return match ($this) {
+            self::Pending => 'Pending Confirmation',
+            self::Confirmed => 'Confirmed',
+            self::Cancelled => 'Cancelled',
+            self::Rejected => 'Declined',
+            self::Completed => 'Completed',
+            self::NoShow => 'No-Show',
+        };
+    }
+
+    /**
+     * @return list<string>
+     */
+    public static function values(): array
+    {
+        return array_map(
+            static fn (self $status): string => $status->value,
+            self::cases()
+        );
+    }
+
     /**
      * Returns whether this status is a terminal state.
      */

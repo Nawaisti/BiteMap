@@ -120,8 +120,9 @@
 
       <!-- 3. Upcoming Reservation -->
       <section class="dashboard-section flex flex-col gap-6" aria-labelledby="upcoming-heading">
-        <header class="dashboard-section-header border-b border-dark/10 pb-2">
+        <header class="dashboard-section-header border-b border-dark/10 pb-2 flex flex-wrap items-center justify-between gap-3">
           <h2 id="upcoming-heading" class="text-lead text-xl font-bold text-dark">Upcoming Reservation</h2>
+          <button type="button" class="btn btn-outline py-1.5 px-4 text-xs" data-detail="dashboard-refresh-reservations-btn" style="display: none;">Refresh Status</button>
         </header>
 
         <div class="dashboard-reservation-feedback auth-status-banner" data-detail="dashboard-reservation-feedback" role="status" aria-live="polite" style="display: none;"></div>
@@ -185,7 +186,8 @@
           <div class="mt-6 flex flex-wrap items-center gap-3" data-detail="profile-actions">
             <a href="login.html" class="btn btn-primary inline-flex items-center justify-center gap-2 py-2.5 px-6 border-2 border-terracotta rounded-full text-sm font-semibold text-white bg-terracotta hover:bg-[#B25132] hover:border-[#B25132] transition-colors duration-250 whitespace-nowrap cursor-pointer" data-detail="dashboard-signin-btn">Sign In</a>
             <a href="register.html" class="btn btn-outline inline-flex items-center justify-center gap-2 py-2.5 px-6 border-2 border-dark rounded-full text-sm font-semibold text-dark bg-transparent hover:bg-dark hover:text-white transition-colors duration-250 whitespace-nowrap cursor-pointer" data-detail="dashboard-register-btn">Create Account</a>
-            <a href="../backend/restaurants" class="btn btn-outline inline-flex items-center justify-center gap-2 py-2.5 px-6 border-2 border-dark rounded-full text-sm font-semibold text-dark bg-transparent hover:bg-dark hover:text-white transition-colors duration-250 whitespace-nowrap cursor-pointer" data-detail="dashboard-manage-btn" style="display: none;">Manage Restaurants</a>
+            <a href="admin.html" class="btn btn-primary inline-flex items-center justify-center gap-2 py-2.5 px-6 border-2 border-terracotta rounded-full text-sm font-semibold text-white bg-terracotta hover:bg-[#B25132] hover:border-[#B25132] transition-colors duration-250 whitespace-nowrap cursor-pointer" data-detail="dashboard-admin-portal-btn" style="display: none;">Reservation Operations</a>
+            <a href="/backend/restaurants" class="btn btn-outline inline-flex items-center justify-center gap-2 py-2.5 px-6 border-2 border-dark rounded-full text-sm font-semibold text-dark bg-transparent hover:bg-dark hover:text-white transition-colors duration-250 whitespace-nowrap cursor-pointer" data-detail="dashboard-manage-btn" style="display: none;">Manage Restaurants</a>
             <button type="button" class="btn btn-outline inline-flex items-center justify-center gap-2 py-2.5 px-6 border-2 border-dark rounded-full text-sm font-semibold text-dark bg-transparent hover:bg-dark hover:text-white focus-visible:bg-dark focus-visible:text-white transition-colors duration-250 whitespace-nowrap cursor-pointer" data-detail="dashboard-logout-btn" style="display: none;">Sign Out</button>
           </div>
         </article>

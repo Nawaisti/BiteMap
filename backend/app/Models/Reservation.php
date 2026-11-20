@@ -7,6 +7,7 @@ use DateTimeImmutable;
 use DateTimeInterface;
 use DateTimeZone;
 use DomainException;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
@@ -70,6 +71,25 @@ class Reservation extends Model
     public function user(): BelongsTo
     {
         return $this->belongsTo(User::class, 'user_id');
+    }
+
+    /**
+     * Restricts reservation queries to records the authenticated operator is permitted to access.
+     *
+     * @param  Builder<self>  $query
+     * @return Builder<self>
+     */
+    public function scopeForOperator(Builder $query, User $user): Builder
+    {
+        if ($user->isAdmin()) {
+            return $query;
+        }
+
+        if ($user->isStaff() && $user->restaurant_id !== null) {
+            return $query->where('restaurant_id', (int) $user->restaurant_id);
+        }
+
+        return $query->whereRaw('1 = 0');
     }
 
     /**
@@ -260,6 +280,51 @@ class Reservation extends Model
     }
 
     /**
+     * Applies an authenticated Staff/Admin lifecycle transition using the model state machine.
+     *
+     * @throws DomainException
+     */
+    public function applyOperatorTransition(
+        ReservationStatus $target,
+        User $actor,
+        ?string $statusNote = null,
+        ?string $cancellationReason = null,
+        ?DateTimeInterface $now = null
+    ): self {
+        $this->transitionStatusTo($target, byGuest: false);
+
+        $timestamp = $now !== null ? Carbon::instance($now) : now();
+        $cleanNote = ($statusNote !== null && trim($statusNote) !== '') ? trim($statusNote) : null;
+        $cleanReason = ($cancellationReason !== null && trim($cancellationReason) !== '') ? trim($cancellationReason) : null;
+
+        if ($target === ReservationStatus::Confirmed) {
+            $this->confirmed_at = $this->confirmed_at ?? $timestamp;
+        }
+
+        if ($target === ReservationStatus::Cancelled) {
+            $this->cancelled_at = $timestamp;
+            $this->cancelled_by = $actor->resolvedRole()->value;
+            $this->cancellation_reason = $cleanReason ?? $cleanNote;
+        }
+
+        if ($target === ReservationStatus::Rejected) {
+            $effectiveDeclineReason = $cleanNote ?? $cleanReason;
+            if ($cleanReason !== null) {
+                $this->cancellation_reason = $cleanReason;
+            }
+            if ($effectiveDeclineReason !== null) {
+                $this->status_note = $effectiveDeclineReason;
+            }
+        } elseif ($cleanNote !== null) {
+            $this->status_note = $cleanNote;
+        }
+
+        $this->save();
+
+        return $this;
+    }
+
+    /**
      * Serializes the reservation for public API responses without exposing internal IDs or hashes.
      *
      * @return array<string, mixed>
@@ -277,6 +342,7 @@ class Reservation extends Model
         $payload = [
             'booking_code' => $this->booking_code,
             'status' => $statusValue,
+            'status_note' => $this->status_note,
             'restaurant' => $restaurant !== null ? [
                 'id' => $restaurant->slug,
                 'slug' => $restaurant->slug,
@@ -300,6 +366,7 @@ class Reservation extends Model
             'phone' => $this->guest_phone,
             'email' => $this->guest_email,
             'notes' => $this->notes,
+            'confirmed_at' => $this->confirmed_at?->toIso8601String(),
             'cancelled_at' => $this->cancelled_at?->toIso8601String(),
             'cancelled_by' => $this->cancelled_by,
             'cancellation_reason' => $this->cancellation_reason,
@@ -310,6 +377,28 @@ class Reservation extends Model
         if ($plainAccessToken !== null) {
             $payload['access_token'] = $plainAccessToken;
         }
+
+        return $payload;
+    }
+
+    /**
+     * Serializes the reservation for authenticated Staff/Admin operational responses.
+     * Reuses safe serialization without exposing internal primary keys or token hashes.
+     *
+     * @return array<string, mixed>
+     */
+    public function toAdminApiArray(): array
+    {
+        $status = $this->status instanceof ReservationStatus
+            ? $this->status
+            : ReservationStatus::from((string) $this->status);
+
+        $payload = $this->toPublicApiArray();
+        $payload['allowed_transitions'] = array_map(
+            static fn (ReservationStatus $target): string => $target->value,
+            $status->allowedTransitions(byGuest: false)
+        );
+        $payload['is_terminal'] = $status->isTerminal();
 
         return $payload;
     }
