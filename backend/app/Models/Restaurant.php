@@ -3,11 +3,13 @@
 namespace App\Models;
 
 use DateTime;
+use DateTimeImmutable;
 use DateTimeInterface;
 use DateTimeZone;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Support\Collection;
 
 class Restaurant extends Model
@@ -70,6 +72,11 @@ class Restaurant extends Model
     public function getRouteKeyName(): string
     {
         return 'slug';
+    }
+
+    public function reservations(): HasMany
+    {
+        return $this->hasMany(Reservation::class, 'restaurant_id');
     }
 
     public function resolveRouteBinding($value, $field = null): ?self
@@ -219,10 +226,282 @@ class Restaurant extends Model
         }
 
         return (bool) (
-            preg_match('/24\s*(jam|hours?)/i', $today) ||
-            str_contains($today, '00:00 – 24:00') ||
-            str_contains($today, '00:00 - 24:00')
+            preg_match('/24\s*(?:jam|hours?|h\b)/i', $today) ||
+            preg_match('/^00:00\s*[–—-]\s*24:00$/u', trim($today))
         );
+    }
+
+    /**
+     * Validates whether this restaurant accepts a reservation on the given date (Y-m-d)
+     * and time (HH:MM) in the Asia/Jakarta timezone.
+     *
+     * @return array{accepted: bool, code: ?string, field: ?string, message: ?string}
+     */
+    public function acceptsReservationAt(
+        string $date,
+        string $time,
+        ?DateTimeInterface $now = null,
+        int $minLeadMinutes = 30
+    ): array {
+        if (! $this->reservation_enabled) {
+            return [
+                'accepted' => false,
+                'code' => 'RESERVATIONS_DISABLED',
+                'field' => 'restaurant_id',
+                'message' => "Online reservations are currently unavailable for {$this->name}.",
+            ];
+        }
+
+        $tz = new DateTimeZone('Asia/Jakarta');
+        $cleanDate = trim($date);
+        $cleanTime = trim($time);
+
+        if (! preg_match('/^\d{4}-\d{2}-\d{2}$/', $cleanDate)) {
+            return [
+                'accepted' => false,
+                'code' => 'INVALID_DATE',
+                'field' => 'date',
+                'message' => 'Please provide a valid calendar date in YYYY-MM-DD format.',
+            ];
+        }
+
+        $parsedDate = DateTimeImmutable::createFromFormat('!Y-m-d', $cleanDate, $tz);
+        $dateErrors = DateTimeImmutable::getLastErrors();
+        if (
+            $parsedDate === false ||
+            $parsedDate->format('Y-m-d') !== $cleanDate ||
+            (is_array($dateErrors) && ($dateErrors['warning_count'] > 0 || $dateErrors['error_count'] > 0))
+        ) {
+            return [
+                'accepted' => false,
+                'code' => 'INVALID_DATE',
+                'field' => 'date',
+                'message' => 'Please provide a valid calendar date.',
+            ];
+        }
+
+        if (! preg_match('/^([01]\d|2[0-3]):([0-5]\d)$/', $cleanTime, $timeMatches)) {
+            return [
+                'accepted' => false,
+                'code' => 'INVALID_TIME',
+                'field' => 'time',
+                'message' => 'Please provide a valid 24-hour time in HH:MM format.',
+            ];
+        }
+
+        $requestedMins = ((int) $timeMatches[1]) * 60 + ((int) $timeMatches[2]);
+        $requestedDateTime = DateTimeImmutable::createFromFormat(
+            '!Y-m-d H:i:s',
+            "{$cleanDate} {$cleanTime}:00",
+            $tz
+        );
+
+        if ($requestedDateTime === false) {
+            return [
+                'accepted' => false,
+                'code' => 'INVALID_TIME',
+                'field' => 'time',
+                'message' => 'Please provide a valid 24-hour time in HH:MM format.',
+            ];
+        }
+
+        $nowJakarta = $now !== null
+            ? DateTimeImmutable::createFromInterface($now)->setTimezone($tz)
+            : \Illuminate\Support\Carbon::now($tz)->toDateTimeImmutable();
+        $todayJakarta = $nowJakarta->format('Y-m-d');
+
+        if ($cleanDate < $todayJakarta) {
+            return [
+                'accepted' => false,
+                'code' => 'PAST_DATE',
+                'field' => 'date',
+                'message' => 'Reservation date cannot be in the past (Asia/Jakarta).',
+            ];
+        }
+
+        $requestedTimestamp = $requestedDateTime->getTimestamp();
+        $nowTimestamp = $nowJakarta->getTimestamp();
+
+        if ($requestedTimestamp < $nowTimestamp) {
+            return [
+                'accepted' => false,
+                'code' => 'PAST_TIME',
+                'field' => 'time',
+                'message' => 'Reservation time cannot be in the past for today (Asia/Jakarta).',
+            ];
+        }
+
+        $minAllowedTimestamp = $nowTimestamp + ($minLeadMinutes * 60);
+        if ($requestedTimestamp < $minAllowedTimestamp) {
+            return [
+                'accepted' => false,
+                'code' => 'INSUFFICIENT_LEAD_TIME',
+                'field' => 'time',
+                'message' => "Reservations for today must be scheduled at least {$minLeadMinutes} minutes in advance (Asia/Jakarta).",
+            ];
+        }
+
+        $hours = $this->hours ?? [];
+        if (! is_array($hours) || empty($hours)) {
+            return [
+                'accepted' => false,
+                'code' => 'MISSING_OPENING_HOURS',
+                'field' => 'date',
+                'message' => 'Restaurant operating hours are unavailable for reservation verification.',
+            ];
+        }
+
+        $dayName = $parsedDate->format('l');
+        $previousDayName = $parsedDate->modify('-1 day')->format('l');
+
+        $prevSchedule = $this->parseDaySchedule(
+            isset($hours[$previousDayName]) && is_string($hours[$previousDayName])
+                ? $hours[$previousDayName]
+                : null
+        );
+        $currSchedule = $this->parseDaySchedule(
+            isset($hours[$dayName]) && is_string($hours[$dayName])
+                ? $hours[$dayName]
+                : null
+        );
+
+        // 1. Check whether previous day's overnight schedule spills into the requested early-morning time
+        if (
+            $prevSchedule['type'] === 'overnight' &&
+            $prevSchedule['close_mins'] !== null &&
+            $requestedMins < $prevSchedule['close_mins']
+        ) {
+            return [
+                'accepted' => true,
+                'code' => null,
+                'field' => null,
+                'message' => null,
+            ];
+        }
+
+        // 2. Otherwise evaluate the requested date's own schedule
+        if ($currSchedule['type'] === 'missing') {
+            return [
+                'accepted' => false,
+                'code' => 'MISSING_OPENING_HOURS',
+                'field' => 'date',
+                'message' => "Operating hours are not configured for {$dayName}.",
+            ];
+        }
+
+        if ($currSchedule['type'] === 'closed') {
+            return [
+                'accepted' => false,
+                'code' => 'RESTAURANT_CLOSED_DAY',
+                'field' => 'date',
+                'message' => "{$this->name} is closed on {$dayName}.",
+            ];
+        }
+
+        if ($currSchedule['type'] === '24h') {
+            return [
+                'accepted' => true,
+                'code' => null,
+                'field' => null,
+                'message' => null,
+            ];
+        }
+
+        if ($currSchedule['type'] === 'invalid') {
+            return [
+                'accepted' => false,
+                'code' => 'INVALID_OPENING_HOURS',
+                'field' => 'time',
+                'message' => "Operating hours for {$dayName} could not be verified.",
+            ];
+        }
+
+        $openMins = (int) $currSchedule['open_mins'];
+        $closeMins = (int) $currSchedule['close_mins'];
+
+        // For an overnight schedule starting on $dayName (e.g. Saturday 18:00 – 02:00),
+        // only times from $openMins through 23:59 belong to $dayName's opening shift;
+        // 00:00 – $closeMins on $dayName belongs to $previousDayName's shift (checked above).
+        $inWindow = $currSchedule['type'] === 'overnight'
+            ? ($requestedMins >= $openMins)
+            : ($requestedMins >= $openMins && $requestedMins < $closeMins);
+
+        if (! $inWindow) {
+            return [
+                'accepted' => false,
+                'code' => 'OUTSIDE_OPERATING_HOURS',
+                'field' => 'time',
+                'message' => "Requested time {$cleanTime} is outside {$this->name}'s operating hours on {$dayName} ({$currSchedule['raw']}).",
+            ];
+        }
+
+        return [
+            'accepted' => true,
+            'code' => null,
+            'field' => null,
+            'message' => null,
+        ];
+    }
+
+    /**
+     * Parses a single weekday's opening-hours string into a normalized structure.
+     *
+     * @return array{type: 'missing'|'closed'|'24h'|'normal'|'overnight'|'invalid', open_mins: ?int, close_mins: ?int, raw: string}
+     */
+    private function parseDaySchedule(?string $rawSchedule): array
+    {
+        $clean = $rawSchedule !== null ? trim($rawSchedule) : '';
+        if ($clean === '') {
+            return ['type' => 'missing', 'open_mins' => null, 'close_mins' => null, 'raw' => ''];
+        }
+
+        if (preg_match('/^(closed|tutup)$/i', $clean)) {
+            return ['type' => 'closed', 'open_mins' => null, 'close_mins' => null, 'raw' => $clean];
+        }
+
+        if (
+            preg_match('/24\s*(?:jam|hours?|h\b)/i', $clean) ||
+            preg_match('/^00:00\s*[–—-]\s*24:00$/u', $clean)
+        ) {
+            return ['type' => '24h', 'open_mins' => 0, 'close_mins' => 1440, 'raw' => $clean];
+        }
+
+        if (! preg_match('/^(\d{1,2}):(\d{2})\s*[–—-]\s*(\d{1,2}):(\d{2})$/u', $clean, $m)) {
+            return ['type' => 'invalid', 'open_mins' => null, 'close_mins' => null, 'raw' => $clean];
+        }
+
+        $openH = (int) $m[1];
+        $openM = (int) $m[2];
+        $closeH = (int) $m[3];
+        $closeM = (int) $m[4];
+
+        if (
+            $openH > 23 ||
+            $openM > 59 ||
+            $closeH > 24 ||
+            $closeM > 59 ||
+            ($closeH === 24 && $closeM > 0)
+        ) {
+            return ['type' => 'invalid', 'open_mins' => null, 'close_mins' => null, 'raw' => $clean];
+        }
+
+        $openMins = $openH * 60 + $openM;
+        $closeMins = $closeH * 60 + $closeM;
+
+        if ($openMins === 0 && $closeMins === 1440) {
+            return ['type' => '24h', 'open_mins' => 0, 'close_mins' => 1440, 'raw' => $clean];
+        }
+
+        if ($openMins === $closeMins) {
+            return ['type' => 'invalid', 'open_mins' => null, 'close_mins' => null, 'raw' => $clean];
+        }
+
+        return [
+            'type' => $closeMins < $openMins ? 'overnight' : 'normal',
+            'open_mins' => $openMins,
+            'close_mins' => $closeMins,
+            'raw' => $clean,
+        ];
     }
 
     public function isOpenNow(?DateTimeInterface $now = null): bool

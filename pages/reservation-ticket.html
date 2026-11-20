@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <meta name="description" content="Client-side BiteMap reservation preview ticket for demonstration only." />
+  <meta name="description" content="View and manage your BiteMap restaurant reservation ticket." />
   <title>Reservation Ticket — BiteMap</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -49,29 +49,46 @@
     <section class="reservation-ticket-section pb-12 md:pb-16" aria-labelledby="ticket-heading">
       <div class="container ticket-layout max-w-[1200px] mx-auto px-4 md:px-6 flex flex-col items-center gap-8 py-8 md:py-12 text-center">
 
-        <!-- Fallback Notice when no active reservation is confirmed -->
+        <!-- Fallback Notice & Guest Credential Lookup when no active reservation is loaded -->
         <div class="ticket-fallback flex flex-col items-center justify-center text-center py-8 px-4 gap-4 max-w-[540px] mx-auto" data-detail="ticket-fallback">
           <h1 class="text-3xl sm:text-4xl font-bold tracking-tight text-dark leading-tight">No Active Reservation</h1>
-          <p class="text-lead text-muted text-lg text-dark/65">You do not have an active reservation ticket at this time. Online reservations are currently disabled.</p>
+          <p class="text-lead text-muted text-lg text-dark/65">Enter your booking code and private access token below to retrieve a reservation, or explore restaurants to submit a new request.</p>
+
+          <form class="ticket-lookup-form w-full bg-white rounded-2xl border border-dark/15 p-6 shadow-sm text-left flex flex-col gap-4 mt-2" data-detail="ticket-lookup-form" novalidate aria-label="Retrieve reservation ticket">
+            <h2 class="text-base font-semibold text-dark">Find Your Reservation Ticket</h2>
+            <div class="ticket-lookup-feedback auth-status-banner" data-detail="ticket-lookup-feedback" role="alert" aria-live="polite" style="display: none;"></div>
+            <div class="form-group flex flex-col gap-1.5">
+              <label for="ticket-lookup-code" class="text-sm font-medium text-dark">Booking Code</label>
+              <input type="text" id="ticket-lookup-code" name="booking_code" class="form-control" placeholder="BM-261125-XXXXXX" autocomplete="off" required />
+            </div>
+            <div class="form-group flex flex-col gap-1.5">
+              <label for="ticket-lookup-token" class="text-sm font-medium text-dark">Access Token</label>
+              <input type="password" id="ticket-lookup-token" name="access_token" class="form-control" placeholder="Your private reservation token" autocomplete="off" required />
+            </div>
+            <button type="submit" class="btn btn-primary inline-flex items-center justify-center gap-2 py-3 px-6 border-2 border-terracotta rounded-full text-sm font-semibold text-white bg-terracotta hover:bg-[#B25132] hover:border-[#B25132] focus-visible:bg-[#B25132] focus-visible:border-[#B25132] transition-colors duration-250 whitespace-nowrap cursor-pointer w-full">Retrieve Ticket</button>
+          </form>
+
           <div class="flex flex-col sm:flex-row gap-3 mt-4 w-full sm:w-auto justify-center">
             <a href="explore.html" class="btn btn-primary inline-flex items-center justify-center gap-2 py-3 px-6 border-2 border-terracotta rounded-full text-sm font-semibold text-white bg-terracotta hover:bg-[#B25132] hover:border-[#B25132] focus-visible:bg-[#B25132] focus-visible:border-[#B25132] transition-colors duration-250 whitespace-nowrap cursor-pointer">Back to Explore</a>
             <a href="dashboard.html" class="btn btn-outline inline-flex items-center justify-center gap-2 py-3 px-6 border-2 border-dark rounded-full text-sm font-semibold text-dark bg-transparent hover:bg-dark hover:text-white focus-visible:bg-dark focus-visible:text-white transition-colors duration-250 whitespace-nowrap cursor-pointer">My Account</a>
           </div>
         </div>
 
-        <!-- Digital Ticket Container (Preserved reusable markup for future activation) -->
+        <!-- Digital Ticket Container -->
         <div class="ticket-content w-full flex flex-col items-center gap-8" data-detail="ticket-content" style="display: none;" aria-hidden="true">
-          <!-- Preview Header -->
+          <!-- Ticket Status Header -->
           <div class="ticket-confirmation-message text-center max-w-[600px] mx-auto">
-            <h2 id="ticket-heading" class="text-3xl sm:text-4xl font-bold tracking-tight text-green leading-tight mb-2">Reservation Preview Ready</h2>
-            <p class="text-lead text-muted text-lg sm:text-xl text-dark/65">Client-side reservation preview only. No table has been booked with the restaurant.</p>
+            <h2 id="ticket-heading" class="text-3xl sm:text-4xl font-bold tracking-tight text-green leading-tight mb-2" data-detail="ticket-heading">Reservation Request Submitted</h2>
+            <p class="text-lead text-muted text-lg sm:text-xl text-dark/65" data-detail="ticket-subtitle">Your booking request has been saved and is awaiting restaurant confirmation.</p>
           </div>
 
+          <div class="ticket-action-feedback auth-status-banner w-full max-w-[480px]" data-detail="ticket-action-feedback" role="status" aria-live="polite" style="display: none;"></div>
+
           <!-- Digital Ticket -->
-          <article class="reservation-ticket w-full max-w-[480px] bg-white rounded-2xl border border-dark/15 p-6 shadow-md text-left" aria-label="Reservation preview ticket">
+          <article class="reservation-ticket w-full max-w-[480px] bg-white rounded-2xl border border-dark/15 p-6 shadow-md text-left" aria-label="Reservation ticket">
             <header class="ticket-header flex justify-between items-center mb-6">
               <span class="logo-text text-xl font-bold tracking-[0.08em] text-dark">BITEMAP</span>
-              <span class="status-confirmed text-xs sm:text-sm font-bold uppercase tracking-wider text-green" data-detail="ticket-status">DEMO PREVIEW</span>
+              <span class="status-confirmed text-xs sm:text-sm font-bold uppercase tracking-wider text-green" data-detail="ticket-status">PENDING CONFIRMATION</span>
             </header>
 
             <div class="ticket-restaurant mb-0 flex items-center gap-4" style="margin-bottom: 0;">
@@ -84,6 +101,10 @@
             <div class="ticket-divider border-b-2 border-dashed border-dark/10 my-6" aria-hidden="true"></div>
 
             <dl class="ticket-details grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div class="ticket-detail-item" data-detail="ticket-code-item">
+                <dt class="text-small text-muted text-xs sm:text-sm text-dark/65">Booking Code</dt>
+                <dd class="text-lead text-base sm:text-lg font-bold text-dark tracking-wide" data-detail="ticket-booking-code">—</dd>
+              </div>
               <div class="ticket-detail-item">
                 <dt class="text-small text-muted text-xs sm:text-sm text-dark/65">Date</dt>
                 <dd class="text-lead text-base sm:text-lg font-medium text-dark" style="font-weight: var(--font-weight-medium);" data-detail="ticket-date">—</dd>
@@ -100,24 +121,32 @@
                 <dt class="text-small text-muted text-xs sm:text-sm text-dark/65">Guest</dt>
                 <dd class="text-lead text-base sm:text-lg font-medium text-dark" style="font-weight: var(--font-weight-medium);" data-detail="ticket-guest-name">—</dd>
               </div>
+              <div class="ticket-detail-item sm:col-span-2" data-detail="ticket-notes-item" style="display: none;">
+                <dt class="text-small text-muted text-xs sm:text-sm text-dark/65">Special Requests</dt>
+                <dd class="text-sm text-dark mt-0.5" data-detail="ticket-notes">—</dd>
+              </div>
+              <div class="ticket-detail-item sm:col-span-2" data-detail="ticket-cancel-item" style="display: none;">
+                <dt class="text-small text-muted text-xs sm:text-sm text-dark/65">Cancellation</dt>
+                <dd class="text-sm text-dark mt-0.5" data-detail="ticket-cancel-info">—</dd>
+              </div>
             </dl>
 
             <div class="ticket-divider border-b-2 border-dashed border-dark/10 my-6" aria-hidden="true"></div>
 
-            <!-- Demo QR Preview Placeholder (Not Valid for Check-In) -->
-            <figure class="ticket-qr flex flex-col items-center gap-3 my-8 text-center" aria-label="Demo reservation QR placeholder">
-              <div class="qr-placeholder w-40 h-40 rounded-xl flex items-center justify-center p-4 font-bold text-dark/65 tracking-wider text-xs" aria-hidden="true">
-                DEMO QR PREVIEW
+            <!-- Booking Reference Badge -->
+            <figure class="ticket-qr flex flex-col items-center gap-3 my-8 text-center" aria-label="Booking reference code">
+              <div class="qr-placeholder w-44 h-28 rounded-xl flex items-center justify-center p-4 font-bold text-dark tracking-wider text-sm" aria-hidden="true" data-detail="ticket-code-box">
+                BM-RESERVATION
               </div>
               <figcaption class="text-xs font-semibold uppercase tracking-wider text-dark/65 max-w-[320px]" data-detail="qr-demo-notice">
-                DEMO QR PREVIEW — NOT VALID FOR RESTAURANT CHECK-IN
+                AWAITING RESTAURANT CONFIRMATION
               </figcaption>
             </figure>
 
-            <!-- Preview Arrival Notice -->
+            <!-- Arrival / Status Instructions -->
             <div class="arrival-instructions bg-dark/[0.04] rounded-lg p-4 text-center max-w-[480px] mx-auto mt-4">
-              <h4 class="text-small text-xs font-semibold uppercase tracking-wider text-dark mb-1" style="text-transform: uppercase; margin-bottom: var(--space-1); letter-spacing: 1px;">Preview Notice</h4>
-              <p class="text-small text-muted text-xs sm:text-sm text-dark/65">This demo code is for client-side preview only and cannot be used for restaurant check-in until server-side booking is connected.</p>
+              <h4 class="text-small text-xs font-semibold uppercase tracking-wider text-dark mb-1" style="text-transform: uppercase; margin-bottom: var(--space-1); letter-spacing: 1px;" data-detail="ticket-notice-title">Reservation Status</h4>
+              <p class="text-small text-muted text-xs sm:text-sm text-dark/65" data-detail="ticket-notice-body">Your reservation request is saved in the BiteMap system. Keep your booking code for reference when arriving at the restaurant.</p>
             </div>
 
             <footer class="ticket-footer text-center text-xs text-dark/65 mt-6">
@@ -127,6 +156,7 @@
 
           <!-- Secondary Actions -->
           <div class="ticket-actions flex flex-col gap-3 w-full max-w-[320px] print:hidden" role="group" aria-label="Ticket actions">
+            <button type="button" class="btn btn-outline btn-cancel-ticket inline-flex items-center justify-center gap-2 py-3 px-6 border-2 border-terracotta rounded-full text-sm font-semibold text-terracotta bg-transparent hover:bg-terracotta hover:text-white focus-visible:bg-terracotta focus-visible:text-white transition-colors duration-250 whitespace-nowrap cursor-pointer w-full" data-detail="ticket-cancel-btn" data-action="cancel-reservation" style="width: 100%; justify-content: center; display: none;">Cancel Reservation</button>
             <button type="button" class="btn btn-outline btn-print-ticket inline-flex items-center justify-center gap-2 py-3 px-6 border-2 border-dark rounded-full text-sm font-semibold text-dark bg-transparent hover:bg-dark hover:text-white focus-visible:bg-dark focus-visible:text-white transition-colors duration-250 whitespace-nowrap cursor-pointer w-full" aria-label="Print reservation ticket" style="width: 100%; justify-content: center;">Print Ticket</button>
             <a href="restaurant.html" class="btn btn-primary inline-flex items-center justify-center gap-2 py-3 px-6 border-2 border-terracotta rounded-full text-sm font-semibold text-white bg-terracotta hover:bg-[#B25132] hover:border-[#B25132] focus-visible:bg-[#B25132] focus-visible:border-[#B25132] transition-colors duration-250 whitespace-nowrap cursor-pointer w-full" data-detail="ticket-view-restaurant" style="width: 100%; justify-content: center;">View Restaurant</a>
             <a href="explore.html" class="btn btn-outline inline-flex items-center justify-center gap-2 py-3 px-6 border-2 border-dark rounded-full text-sm font-semibold text-dark bg-transparent hover:bg-dark hover:text-white focus-visible:bg-dark focus-visible:text-white transition-colors duration-250 whitespace-nowrap cursor-pointer w-full" style="width: 100%; justify-content: center;">Back to Explore</a>

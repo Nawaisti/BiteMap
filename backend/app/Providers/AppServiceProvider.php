@@ -2,7 +2,12 @@
 
 namespace App\Providers;
 
+use App\Models\Restaurant;
+use Illuminate\Cache\RateLimiting\Limit;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\ServiceProvider;
+use Throwable;
 
 class AppServiceProvider extends ServiceProvider
 {
@@ -19,6 +24,76 @@ class AppServiceProvider extends ServiceProvider
      */
     public function boot(): void
     {
-        //
+        $rateLimitResponse = static fn () => response()->json([
+            'status' => 'error',
+            'source' => 'BiteMap Laravel REST API v1',
+            'code' => 'TOO_MANY_REQUESTS',
+            'message' => 'Too many reservation requests. Please wait before trying again.',
+            'timestamp' => gmdate('c'),
+        ], 429);
+
+        RateLimiter::for('reservations-create', function (Request $request) use ($rateLimitResponse) {
+            $restaurantBucket = self::resolveCanonicalRestaurantLimiterBucket($request);
+
+            return [
+                Limit::perMinute(10)
+                    ->by($request->ip() . '|' . $restaurantBucket)
+                    ->response($rateLimitResponse),
+                Limit::perMinute(20)
+                    ->by($request->ip())
+                    ->response($rateLimitResponse),
+            ];
+        });
+
+        RateLimiter::for('reservations-show', function (Request $request) use ($rateLimitResponse) {
+            return Limit::perMinute(30)
+                ->by($request->ip())
+                ->response($rateLimitResponse);
+        });
+
+        RateLimiter::for('reservations-lookup', function (Request $request) use ($rateLimitResponse) {
+            return Limit::perMinute(20)
+                ->by($request->ip())
+                ->response($rateLimitResponse);
+        });
+
+        RateLimiter::for('reservations-cancel', function (Request $request) use ($rateLimitResponse) {
+            return Limit::perMinute(10)
+                ->by($request->ip())
+                ->response($rateLimitResponse);
+        });
+
+    }
+
+    /**
+     * Resolves a supplied restaurant identifier (slug or numeric database ID) to a canonical
+     * per-restaurant rate-limiter bucket key ('restaurant:<id>'), or 'invalid' when missing/unknown.
+     */
+    private static function resolveCanonicalRestaurantLimiterBucket(Request $request): string
+    {
+        $raw = $request->input('restaurant_id', $request->input('restaurant'));
+        if (! is_string($raw) && ! is_numeric($raw)) {
+            return 'invalid';
+        }
+
+        $clean = trim((string) $raw);
+        if (
+            $clean === '' ||
+            strlen($clean) > 120 ||
+            ! preg_match('/^[A-Za-z0-9_-]+$/', $clean)
+        ) {
+            return 'invalid';
+        }
+
+        try {
+            $baseQuery = Restaurant::query()->toBase();
+            $resolvedId = ctype_digit($clean)
+                ? ($baseQuery->where('slug', $clean)->value('id') ?? Restaurant::query()->toBase()->where('id', (int) $clean)->value('id'))
+                : $baseQuery->where('slug', $clean)->value('id');
+        } catch (Throwable) {
+            $resolvedId = null;
+        }
+
+        return $resolvedId !== null ? 'restaurant:' . $resolvedId : 'invalid';
     }
 }

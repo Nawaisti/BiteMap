@@ -3471,7 +3471,7 @@ if (typeof window !== 'undefined') {
         getJakartaDateParts,
         getJakartaTodayDateString,
         getDetailAndExploreExtension,
-        // M3.3C4: Reservation Lifecycle & Dashboard Preview Integration
+        // M3.3C4 & M3.3C5 Step 03: Reservation API, Guest Token Wallet & Dashboard Integration
         initReservation,
         initReservationTicket,
         reconcileReservationAfterHydration,
@@ -3479,6 +3479,22 @@ if (typeof window !== 'undefined') {
         initDashboard,
         reconcileDashboardReservationPreview,
         hasReservationCapability,
+        resolveReservationsApiUrl,
+        isValidPublicBookingCode,
+        isValidReservationAccessToken,
+        isValidReservationIdempotencyKey,
+        loadReservationWallet,
+        saveReservationWallet,
+        getReservationWalletEntry,
+        findWalletEntryByIdempotencyKey,
+        upsertReservationWalletEntry,
+        removeReservationWalletEntry,
+        resolveLogicalIdempotencyKey,
+        clearLogicalIdempotencyKey,
+        getActiveLogicalIdempotencyKey,
+        fetchReservationByCodeFromApi,
+        cancelReservationViaApi,
+        lookupReservationsBatchFromApi,
         // Step C5: Place Details & External Detail Resolution
         parseOsmOpeningHours,
         normalizeGeoapifyPlaceDetails,
@@ -5857,10 +5873,15 @@ function initRestaurantGallery() {
 }
 
 // ==========================================
-// Reservation State & Flow Foundation
+// Reservation State & Flow Foundation (M3.3C5 Step 03 — Live Reservation API & Guest Token Wallet)
 // ==========================================
 
+const DEFAULT_LARAVEL_RESERVATIONS_API_BASE = '/backend/api/reservations';
+const RESERVATION_WALLET_STORAGE_KEY = 'bitemap_reservation_wallet';
+const RESERVATION_IDEMPOTENCY_STORAGE_KEY = 'bitemap_reservation_idempotency';
+const RESERVATION_ACTIVE_CODE_STORAGE_KEY = 'bitemap_active_booking_code';
 const RESERVATION_PREVIEW_STORAGE_KEY = 'bitemap_preview_reservation';
+const MAX_RESERVATION_WALLET_ENTRIES = 25;
 const VALID_RESERVATION_GUEST_VALUES = new Set(['1', '2', '3', '4', '5', '6', '7+']);
 
 let activeReservationRestaurant = null;
@@ -5872,11 +5893,324 @@ let reservationLocalInputState = {
     phone: '',
     notes: '',
 };
+let activeReservationIdempotencyState = null;
 const reservationAbortRef = { controller: null };
 const ticketAbortRef = { controller: null };
+const dashboardAbortRef = { controller: null };
+let ticketRequestSeq = 0;
+let lastTicketCandidateKey = '';
+let activeTicketRequestPromise = null;
+let lastVerifiedTicketState = null;
+let ticketCancelInFlight = false;
+let dashboardLookupSeq = 0;
+let dashboardInitialReconciled = false;
+let lastDashboardWalletSignature = '';
+let activeDashboardLookupPromise = null;
+let lastDashboardVerifiedReservations = null;
 const boundReservationCatalogPromises = typeof WeakSet === 'function' ? new WeakSet() : null;
 const boundTicketCatalogPromises = typeof WeakSet === 'function' ? new WeakSet() : null;
 const boundDashboardCatalogPromises = typeof WeakSet === 'function' ? new WeakSet() : null;
+
+function resolveReservationsApiUrl(configuredBase = null) {
+    let raw = configuredBase;
+    if (raw === null || raw === undefined) {
+        if (typeof window !== 'undefined') {
+            if (window.BITEMAP_RESERVATIONS_API_BASE) {
+                raw = window.BITEMAP_RESERVATIONS_API_BASE;
+            } else if (window.BITEMAP_CONFIG && window.BITEMAP_CONFIG.reservationsApiBase) {
+                raw = window.BITEMAP_CONFIG.reservationsApiBase;
+            } else if (window.BITEMAP_API_BASE && typeof window.BITEMAP_API_BASE === 'string') {
+                raw = window.BITEMAP_API_BASE.replace(/\/restaurants\/?$/i, '/reservations');
+            }
+        }
+    }
+    const target = String(raw || DEFAULT_LARAVEL_RESERVATIONS_API_BASE).trim().replace(/\/+$/, '');
+    if (
+        target.startsWith('http://') ||
+        target.startsWith('https://') ||
+        target.startsWith('//') ||
+        target.startsWith('/')
+    ) {
+        return target;
+    }
+    return getAssetPath(target).replace(/\/+$/, '');
+}
+
+function isValidPublicBookingCode(rawCode) {
+    if (typeof rawCode !== 'string') return false;
+    const clean = rawCode.trim().toUpperCase();
+    if (!clean || /^\d+$/.test(clean)) return false;
+    return /^BM-\d{6}-[A-Z0-9]{6,8}$/.test(clean);
+}
+
+function isValidReservationAccessToken(rawToken) {
+    if (typeof rawToken !== 'string') return false;
+    const clean = rawToken.trim();
+    if (clean.length < 16 || clean.length > 128) return false;
+    return !/[\u0000-\u001F\u007F]/.test(clean);
+}
+
+function isValidReservationIdempotencyKey(rawKey) {
+    if (typeof rawKey !== 'string') return false;
+    const clean = rawKey.trim();
+    if (clean.length < 1 || clean.length > 64) return false;
+    return /^[A-Za-z0-9._:-]+$/.test(clean);
+}
+
+function normalizeReservationWalletEntry(raw, fallbackToken = null, fallbackIdempotencyKey = null) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+    const rawCode = typeof raw.booking_code === 'string' ? raw.booking_code.trim().toUpperCase() : '';
+    if (!isValidPublicBookingCode(rawCode)) return null;
+
+    const candidateToken = typeof fallbackToken === 'string' && fallbackToken.trim()
+        ? fallbackToken.trim()
+        : (typeof raw.access_token === 'string' ? raw.access_token.trim() : '');
+    if (!isValidReservationAccessToken(candidateToken)) return null;
+
+    const restObj = (raw.restaurant && typeof raw.restaurant === 'object' && !Array.isArray(raw.restaurant))
+        ? raw.restaurant
+        : null;
+    const restaurantId = (restObj && typeof restObj.slug === 'string' && restObj.slug.trim())
+        ? restObj.slug.trim()
+        : ((restObj && typeof restObj.id === 'string' && restObj.id.trim())
+            ? restObj.id.trim()
+            : (typeof raw.restaurant_id === 'string' ? raw.restaurant_id.trim() : ''));
+    const restaurantName = (restObj && typeof restObj.name === 'string' && restObj.name.trim())
+        ? restObj.name.trim()
+        : (typeof raw.restaurant_name === 'string' && raw.restaurant_name.trim()
+            ? raw.restaurant_name.trim()
+            : restaurantId);
+    const categoryParts = [];
+    if (restObj) {
+        if (typeof restObj.category === 'string' && restObj.category.trim()) categoryParts.push(restObj.category.trim());
+        if (typeof restObj.cuisine === 'string' && restObj.cuisine.trim()) categoryParts.push(restObj.cuisine.trim());
+    }
+    const category = categoryParts.length > 0
+        ? categoryParts.join(' · ')
+        : (typeof raw.category === 'string' ? raw.category.trim() : '');
+
+    const rawIdem = typeof fallbackIdempotencyKey === 'string' && fallbackIdempotencyKey.trim()
+        ? fallbackIdempotencyKey.trim()
+        : (typeof raw.idempotency_key === 'string' ? raw.idempotency_key.trim() : '');
+
+    return {
+        booking_code: rawCode,
+        access_token: candidateToken,
+        restaurant_id: restaurantId,
+        restaurant_name: restaurantName,
+        category,
+        date: typeof raw.date === 'string' ? raw.date.trim() : '',
+        time: typeof raw.time === 'string' ? raw.time.trim() : '',
+        guests: typeof raw.guests === 'string' || typeof raw.guests === 'number' ? String(raw.guests).trim() : '',
+        name: typeof raw.name === 'string' ? raw.name.trim() : '',
+        phone: typeof raw.phone === 'string' ? raw.phone.trim() : '',
+        notes: typeof raw.notes === 'string' ? raw.notes.trim() : '',
+        status: typeof raw.status === 'string' && raw.status.trim() ? raw.status.trim().toLowerCase() : 'pending',
+        cancelled_at: typeof raw.cancelled_at === 'string' ? raw.cancelled_at.trim() : null,
+        cancelled_by: typeof raw.cancelled_by === 'string' ? raw.cancelled_by.trim() : null,
+        cancellation_reason: typeof raw.cancellation_reason === 'string' ? raw.cancellation_reason.trim() : null,
+        idempotency_key: isValidReservationIdempotencyKey(rawIdem) ? rawIdem : null,
+        saved_at: typeof raw.saved_at === 'string' && raw.saved_at.trim()
+            ? raw.saved_at.trim()
+            : new Date().toISOString(),
+    };
+}
+
+function loadReservationWallet() {
+    try {
+        if (typeof window === 'undefined' || !window.localStorage) return [];
+        const raw = window.localStorage.getItem(RESERVATION_WALLET_STORAGE_KEY);
+        if (!raw) return [];
+        const parsed = JSON.parse(raw);
+        if (!Array.isArray(parsed)) return [];
+        const seen = new Set();
+        const entries = [];
+        for (let i = 0; i < parsed.length; i++) {
+            const normalized = normalizeReservationWalletEntry(parsed[i]);
+            if (!normalized || seen.has(normalized.booking_code)) continue;
+            seen.add(normalized.booking_code);
+            entries.push(normalized);
+            if (entries.length >= MAX_RESERVATION_WALLET_ENTRIES) break;
+        }
+        return entries;
+    } catch (_) {
+        return [];
+    }
+}
+
+function saveReservationWallet(entries) {
+    try {
+        if (typeof window === 'undefined' || !window.localStorage) return false;
+        const list = Array.isArray(entries) ? entries : [];
+        const seen = new Set();
+        const clean = [];
+        for (let i = 0; i < list.length; i++) {
+            const normalized = normalizeReservationWalletEntry(list[i]);
+            if (!normalized || seen.has(normalized.booking_code)) continue;
+            seen.add(normalized.booking_code);
+            clean.push(normalized);
+            if (clean.length >= MAX_RESERVATION_WALLET_ENTRIES) break;
+        }
+        window.localStorage.setItem(RESERVATION_WALLET_STORAGE_KEY, JSON.stringify(clean));
+        return true;
+    } catch (_) {
+        return false;
+    }
+}
+
+function getReservationWalletEntry(bookingCode) {
+    if (typeof bookingCode !== 'string' || !bookingCode.trim()) return null;
+    const target = bookingCode.trim().toUpperCase();
+    if (!isValidPublicBookingCode(target)) return null;
+    const wallet = loadReservationWallet();
+    return wallet.find(entry => entry.booking_code === target) || null;
+}
+
+function findWalletEntryByIdempotencyKey(restaurantId, idempotencyKey) {
+    const cleanRest = typeof restaurantId === 'string' ? restaurantId.trim() : '';
+    const cleanKey = typeof idempotencyKey === 'string' ? idempotencyKey.trim() : '';
+    if (!cleanRest || !isValidReservationIdempotencyKey(cleanKey)) return null;
+    const wallet = loadReservationWallet();
+    return wallet.find(entry => entry.restaurant_id === cleanRest && entry.idempotency_key === cleanKey) || null;
+}
+
+function upsertReservationWalletEntry(rawRecord, explicitToken = null, explicitIdempotencyKey = null) {
+    if (!rawRecord || typeof rawRecord !== 'object') return null;
+    const rawCode = typeof rawRecord.booking_code === 'string' ? rawRecord.booking_code.trim().toUpperCase() : '';
+    if (!isValidPublicBookingCode(rawCode)) return null;
+
+    const wallet = loadReservationWallet();
+    const existing = wallet.find(entry => entry.booking_code === rawCode) || null;
+    const tokenToUse = (typeof explicitToken === 'string' && explicitToken.trim())
+        ? explicitToken.trim()
+        : (typeof rawRecord.access_token === 'string' && rawRecord.access_token.trim()
+            ? rawRecord.access_token.trim()
+            : (existing ? existing.access_token : null));
+    const idemToUse = (typeof explicitIdempotencyKey === 'string' && explicitIdempotencyKey.trim())
+        ? explicitIdempotencyKey.trim()
+        : (typeof rawRecord.idempotency_key === 'string' && rawRecord.idempotency_key.trim()
+            ? rawRecord.idempotency_key.trim()
+            : (existing ? existing.idempotency_key : null));
+
+    const mergedRaw = existing ? { ...existing, ...rawRecord } : { ...rawRecord };
+    const normalized = normalizeReservationWalletEntry(mergedRaw, tokenToUse, idemToUse);
+    if (!normalized) return null;
+
+    const remaining = wallet.filter(entry => entry.booking_code !== normalized.booking_code);
+    const updated = [normalized, ...remaining].slice(0, MAX_RESERVATION_WALLET_ENTRIES);
+    saveReservationWallet(updated);
+
+    try {
+        if (typeof window !== 'undefined' && window.sessionStorage) {
+            window.sessionStorage.setItem(RESERVATION_ACTIVE_CODE_STORAGE_KEY, normalized.booking_code);
+        }
+    } catch (_) {}
+
+    return normalized;
+}
+
+function removeReservationWalletEntry(bookingCode) {
+    if (typeof bookingCode !== 'string' || !bookingCode.trim()) return false;
+    const target = bookingCode.trim().toUpperCase();
+    const wallet = loadReservationWallet();
+    const filtered = wallet.filter(entry => entry.booking_code !== target);
+    saveReservationWallet(filtered);
+    return filtered.length !== wallet.length;
+}
+
+function generateReservationIdempotencyKey() {
+    const alphabet = '0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ';
+    let randomPart = '';
+    if (typeof window !== 'undefined' && window.crypto && typeof window.crypto.getRandomValues === 'function') {
+        const bytes = new Uint8Array(20);
+        window.crypto.getRandomValues(bytes);
+        for (let i = 0; i < bytes.length; i++) {
+            randomPart += alphabet[bytes[i] % alphabet.length];
+        }
+    } else {
+        for (let i = 0; i < 20; i++) {
+            randomPart += alphabet[Math.floor(Math.random() * alphabet.length)];
+        }
+    }
+    return `bm-${Date.now().toString(36)}-${randomPart}`.slice(0, 64);
+}
+
+function buildLogicalSubmissionSignature(restaurantId, payload) {
+    const p = payload && typeof payload === 'object' ? payload : {};
+    return JSON.stringify([
+        String(restaurantId || '').trim(),
+        String(p.date || '').trim(),
+        String(p.time || '').trim(),
+        String(p.guests || '').trim(),
+        String(p.name || '').trim(),
+        String(p.phone || '').trim(),
+        String(p.notes || '').trim(),
+    ]);
+}
+
+function resolveLogicalIdempotencyKey(restaurantId, payload) {
+    const signature = buildLogicalSubmissionSignature(restaurantId, payload);
+    if (
+        activeReservationIdempotencyState &&
+        activeReservationIdempotencyState.signature === signature &&
+        isValidReservationIdempotencyKey(activeReservationIdempotencyState.key)
+    ) {
+        return activeReservationIdempotencyState.key;
+    }
+
+    try {
+        if (typeof window !== 'undefined' && window.sessionStorage) {
+            const raw = window.sessionStorage.getItem(RESERVATION_IDEMPOTENCY_STORAGE_KEY);
+            if (raw) {
+                const parsed = JSON.parse(raw);
+                if (
+                    parsed &&
+                    typeof parsed === 'object' &&
+                    parsed.signature === signature &&
+                    isValidReservationIdempotencyKey(parsed.key)
+                ) {
+                    activeReservationIdempotencyState = {
+                        signature,
+                        key: parsed.key.trim(),
+                        restaurant_id: String(restaurantId || '').trim(),
+                    };
+                    return activeReservationIdempotencyState.key;
+                }
+            }
+        }
+    } catch (_) {}
+
+    const freshKey = generateReservationIdempotencyKey();
+    activeReservationIdempotencyState = {
+        signature,
+        key: freshKey,
+        restaurant_id: String(restaurantId || '').trim(),
+    };
+
+    try {
+        if (typeof window !== 'undefined' && window.sessionStorage) {
+            window.sessionStorage.setItem(
+                RESERVATION_IDEMPOTENCY_STORAGE_KEY,
+                JSON.stringify(activeReservationIdempotencyState)
+            );
+        }
+    } catch (_) {}
+
+    return freshKey;
+}
+
+function clearLogicalIdempotencyKey() {
+    activeReservationIdempotencyState = null;
+    try {
+        if (typeof window !== 'undefined' && window.sessionStorage) {
+            window.sessionStorage.removeItem(RESERVATION_IDEMPOTENCY_STORAGE_KEY);
+        }
+    } catch (_) {}
+}
+
+function getActiveLogicalIdempotencyKey() {
+    return activeReservationIdempotencyState ? activeReservationIdempotencyState.key : null;
+}
 
 function isValidReservationDateString(rawDate) {
     if (typeof rawDate !== 'string') return false;
@@ -6241,6 +6575,7 @@ function updateReservationSummaryUI(els) {
 }
 
 function showReservationFieldError(input, message) {
+    if (!input) return;
     input.classList.add('is-error');
     input.setAttribute('aria-invalid', 'true');
     const errorId = input.id ? `${input.id}-error` : null;
@@ -6252,7 +6587,9 @@ function showReservationFieldError(input, message) {
         errorEl.setAttribute('role', 'alert');
         errorEl.style.color = 'var(--color-primary)';
         errorEl.style.marginTop = 'var(--space-1)';
-        input.parentNode.insertBefore(errorEl, input.nextSibling);
+        if (input.parentNode) {
+            input.parentNode.insertBefore(errorEl, input.nextSibling);
+        }
     }
     if (errorId) {
         input.setAttribute('aria-describedby', errorId);
@@ -6261,12 +6598,51 @@ function showReservationFieldError(input, message) {
 }
 
 function clearReservationFieldError(input) {
+    if (!input) return;
     input.classList.remove('is-error');
     input.removeAttribute('aria-invalid');
     input.removeAttribute('aria-describedby');
     const errorEl = input.nextElementSibling;
     if (errorEl && errorEl.classList.contains('form-error-msg')) {
         errorEl.remove();
+    }
+}
+
+function showReservationFormFeedback(form, message, kind = 'error', code = '') {
+    if (!form) return null;
+    let banner = form.querySelector('[data-detail="reservation-form-feedback"]');
+    if (!banner) {
+        banner = document.createElement('div');
+        banner.className = 'reservation-form-feedback auth-status-banner';
+        banner.setAttribute('data-detail', 'reservation-form-feedback');
+        banner.setAttribute('role', 'alert');
+        banner.setAttribute('aria-live', 'polite');
+        const submitBtn = form.querySelector('button[type="submit"]');
+        if (submitBtn && submitBtn.parentNode === form) {
+            form.insertBefore(banner, submitBtn);
+        } else {
+            form.appendChild(banner);
+        }
+    }
+    banner.setAttribute('data-feedback-kind', kind);
+    if (code) {
+        banner.setAttribute('data-feedback-code', code);
+    } else {
+        banner.removeAttribute('data-feedback-code');
+    }
+    banner.textContent = message;
+    banner.style.display = message ? '' : 'none';
+    return banner;
+}
+
+function clearReservationFormFeedback(form) {
+    if (!form) return;
+    const banner = form.querySelector('[data-detail="reservation-form-feedback"]');
+    if (banner) {
+        banner.textContent = '';
+        banner.style.display = 'none';
+        banner.removeAttribute('data-feedback-kind');
+        banner.removeAttribute('data-feedback-code');
     }
 }
 
@@ -6408,7 +6784,6 @@ function applyActiveReservationRestaurant(restaurant, form) {
         }
     }
 
-    // Ensure "Back to Restaurant" navigation link exists inside summary card
     const navExt = getDetailAndExploreExtension();
     const backUrl = `restaurant${navExt}?id=${encodeURIComponent(restaurant.id)}`;
     const summaryCard = $('.reservation-summary .card');
@@ -6428,7 +6803,7 @@ function applyActiveReservationRestaurant(restaurant, form) {
     updateReservationSummaryUI(els);
 }
 
-function setReservationSubmitLock(form, locked) {
+function setReservationSubmitLock(form, locked, loadingLabel = 'Submitting Reservation…') {
     if (!form) return;
     const submitBtn = form.querySelector('button[type="submit"]');
     if (locked) {
@@ -6439,7 +6814,7 @@ function setReservationSubmitLock(form, locked) {
             }
             submitBtn.disabled = true;
             submitBtn.setAttribute('aria-disabled', 'true');
-            submitBtn.textContent = 'Preparing Preview…';
+            submitBtn.textContent = loadingLabel;
         }
     } else {
         delete form.dataset.resSubmitting;
@@ -6450,6 +6825,204 @@ function setReservationSubmitLock(form, locked) {
                 submitBtn.textContent = submitBtn.dataset.originalText;
             }
         }
+    }
+}
+
+async function submitReservationToApi(form, currentRestaurant, payload) {
+    const canonicalSlug = currentRestaurant.id;
+    const idempotencyKey = resolveLogicalIdempotencyKey(canonicalSlug, payload);
+    const existingWalletEntry = findWalletEntryByIdempotencyKey(canonicalSlug, idempotencyKey);
+
+    if (typeof fetch !== 'function') {
+        setReservationSubmitLock(form, false);
+        showReservationFormFeedback(
+            form,
+            'Network client is unavailable in this environment. Please try again in a supported browser.',
+            'error',
+            'NETWORK_ERROR'
+        );
+        return null;
+    }
+
+    const headers = {
+        Accept: 'application/json',
+        'Content-Type': 'application/json',
+        'X-Idempotency-Key': idempotencyKey,
+    };
+    if (existingWalletEntry && isValidReservationAccessToken(existingWalletEntry.access_token)) {
+        headers['X-Reservation-Token'] = existingWalletEntry.access_token;
+    }
+
+    const requestBody = {
+        restaurant_id: canonicalSlug,
+        date: payload.date,
+        time: payload.time,
+        guests: payload.guests,
+        name: payload.name,
+        phone: payload.phone || null,
+        notes: payload.notes || null,
+        idempotency_key: idempotencyKey,
+    };
+
+    try {
+        const apiUrl = resolveReservationsApiUrl();
+        const response = await fetch(apiUrl, {
+            method: 'POST',
+            headers,
+            body: JSON.stringify(requestBody),
+        });
+
+        if (!response) {
+            throw new Error('No response from reservation API');
+        }
+
+        let body = null;
+        try {
+            body = await response.json();
+        } catch (_) {
+            body = null;
+        }
+
+        const status = response.status;
+
+        // 1. Confirmed creation (201) or authenticated idempotent replay (200)
+        if ((status === 201 || status === 200) && body && body.status === 'success' && body.data && body.data.booking_code) {
+            const tokenToSave = body.data.access_token || (existingWalletEntry ? existingWalletEntry.access_token : null);
+            const enrichedRecord = {
+                ...body.data,
+                restaurant_id: (body.data.restaurant && (body.data.restaurant.slug || body.data.restaurant.id)) || canonicalSlug,
+                restaurant_name: (body.data.restaurant && body.data.restaurant.name) || body.data.restaurant_name || currentRestaurant.name,
+                category: [currentRestaurant.category, currentRestaurant.cuisine].filter(Boolean).join(' · '),
+            };
+            upsertReservationWalletEntry(enrichedRecord, tokenToSave, idempotencyKey);
+            clearLogicalIdempotencyKey();
+
+            const queryParts = [
+                'code=' + encodeURIComponent(body.data.booking_code),
+                'id=' + encodeURIComponent(canonicalSlug),
+            ];
+            if (getDetailAndExploreExtension() === '.php') {
+                queryParts.push('runtime=php');
+            }
+            window.location.href = 'reservation-ticket.html?' + queryParts.join('&');
+            return body.data;
+        }
+
+        // 2. Validation error or unavailable slot (422)
+        if (status === 422) {
+            setReservationSubmitLock(form, false);
+            const currentEls = getReservationFormElements();
+            const fieldMap = {
+                date: currentEls.inputDate,
+                time: currentEls.inputTime,
+                guests: currentEls.inputGuests,
+                name: currentEls.inputName,
+                phone: currentEls.inputPhone,
+                notes: currentEls.inputNotes,
+            };
+
+            let firstInvalidField = null;
+            let firstErrorMsg = '';
+
+            if (body && body.errors && typeof body.errors === 'object') {
+                Object.keys(body.errors).forEach(field => {
+                    const messages = Array.isArray(body.errors[field]) ? body.errors[field] : [String(body.errors[field] || '')];
+                    const msg = messages.find(m => typeof m === 'string' && m.trim()) || '';
+                    if (!msg) return;
+                    if (!firstErrorMsg) firstErrorMsg = msg;
+                    if (fieldMap[field]) {
+                        showReservationFieldError(fieldMap[field], msg);
+                        if (!firstInvalidField) firstInvalidField = fieldMap[field];
+                    }
+                });
+            }
+
+            const errCode = (body && typeof body.code === 'string' && body.code) ? body.code : 'VALIDATION_ERROR';
+            const bannerMsg = (body && typeof body.message === 'string' && body.message.trim())
+                ? body.message.trim()
+                : (firstErrorMsg || 'Please review the highlighted reservation details and try again.');
+
+            showReservationFormFeedback(form, bannerMsg, 'error', errCode);
+            if (firstInvalidField && typeof firstInvalidField.focus === 'function') {
+                firstInvalidField.focus();
+            }
+            return null;
+        }
+
+        // 3. Conflict / Idempotent replay / Payload mismatch / Duplicate active reservation (409)
+        if (status === 409) {
+            const errCode = (body && typeof body.code === 'string' && body.code) ? body.code : 'CONFLICT';
+            const replayedBookingCode = (body && typeof body.booking_code === 'string' && body.booking_code.trim())
+                ? body.booking_code.trim().toUpperCase()
+                : '';
+
+            if (errCode === 'IDEMPOTENCY_KEY_REPLAYED' && replayedBookingCode) {
+                const walletMatch = getReservationWalletEntry(replayedBookingCode);
+                if (walletMatch && isValidReservationAccessToken(walletMatch.access_token)) {
+                    clearLogicalIdempotencyKey();
+                    const queryParts = [
+                        'code=' + encodeURIComponent(replayedBookingCode),
+                        'id=' + encodeURIComponent(canonicalSlug),
+                    ];
+                    if (getDetailAndExploreExtension() === '.php') {
+                        queryParts.push('runtime=php');
+                    }
+                    window.location.href = 'reservation-ticket.html?' + queryParts.join('&');
+                    return walletMatch;
+                }
+                // Token was lost before reaching wallet: clear consumed key so a fresh submission is possible
+                clearLogicalIdempotencyKey();
+                setReservationSubmitLock(form, false);
+                showReservationFormFeedback(
+                    form,
+                    `This reservation request was already processed under booking code ${replayedBookingCode}. Submit again if you need to generate a new reservation request.`,
+                    'warning',
+                    errCode
+                );
+                return null;
+            }
+
+            if (errCode === 'IDEMPOTENCY_KEY_PAYLOAD_MISMATCH') {
+                clearLogicalIdempotencyKey();
+            }
+
+            setReservationSubmitLock(form, false);
+            const conflictMsg = (body && typeof body.message === 'string' && body.message.trim())
+                ? body.message.trim()
+                : 'A conflicting reservation request already exists for this time slot.';
+            showReservationFormFeedback(form, conflictMsg, 'error', errCode);
+            return null;
+        }
+
+        // 4. Rate Limiting (429) — retain idempotencyKey for retry
+        if (status === 429) {
+            setReservationSubmitLock(form, false);
+            const rateMsg = (body && typeof body.message === 'string' && body.message.trim())
+                ? body.message.trim()
+                : 'Too many reservation requests. Please wait before trying again.';
+            showReservationFormFeedback(form, rateMsg, 'error', 'TOO_MANY_REQUESTS');
+            return null;
+        }
+
+        // 5. Unexpected server error (5xx) — retain idempotencyKey for retry
+        setReservationSubmitLock(form, false);
+        showReservationFormFeedback(
+            form,
+            'The reservation service encountered an unexpected error. Your details are preserved — please try again.',
+            'error',
+            `HTTP_${status}`
+        );
+        return null;
+    } catch (_) {
+        // Network error or timeout — retain the same idempotencyKey so retrying reuses it
+        setReservationSubmitLock(form, false);
+        showReservationFormFeedback(
+            form,
+            'Unable to reach the reservation service. Your details are preserved — please check your connection and try again.',
+            'error',
+            'NETWORK_ERROR'
+        );
+        return null;
     }
 }
 
@@ -6498,6 +7071,7 @@ function bindReservationFormHandlers(form) {
                 return;
             }
 
+            clearReservationFormFeedback(form);
             setReservationSubmitLock(form, true);
 
             const currentEls = getReservationFormElements();
@@ -6528,43 +7102,16 @@ function bindReservationFormHandlers(form) {
 
             updateReservationSummaryUI(currentEls);
 
-            const canonicalSlug = currentRestaurant.id;
-            const cleanDate = reservationLocalInputState.date.trim();
-            const cleanTime = reservationLocalInputState.time.trim();
-            const cleanGuests = reservationLocalInputState.guests.trim();
-            const cleanName = reservationLocalInputState.name.trim();
-            const cleanPhone = reservationLocalInputState.phone.trim();
-            const cleanNotes = reservationLocalInputState.notes.trim();
+            const payload = {
+                date: reservationLocalInputState.date.trim(),
+                time: reservationLocalInputState.time.trim(),
+                guests: reservationLocalInputState.guests.trim(),
+                name: reservationLocalInputState.name.trim(),
+                phone: reservationLocalInputState.phone.trim(),
+                notes: reservationLocalInputState.notes.trim(),
+            };
 
-            try {
-                if (typeof window !== 'undefined' && window.sessionStorage) {
-                    window.sessionStorage.setItem(RESERVATION_PREVIEW_STORAGE_KEY, JSON.stringify({
-                        restaurantId: canonicalSlug,
-                        restaurantName: currentRestaurant.name,
-                        category: [currentRestaurant.category, currentRestaurant.cuisine].filter(Boolean).join(' · '),
-                        date: cleanDate,
-                        time: cleanTime,
-                        guests: cleanGuests,
-                        name: cleanName,
-                        phone: cleanPhone,
-                        notes: cleanNotes,
-                    }));
-                }
-
-                const queryParts = ['id=' + encodeURIComponent(canonicalSlug)];
-                if (cleanDate) queryParts.push('date=' + encodeURIComponent(cleanDate));
-                if (cleanTime) queryParts.push('time=' + encodeURIComponent(cleanTime));
-                if (cleanGuests) queryParts.push('guests=' + encodeURIComponent(cleanGuests));
-                if (cleanName) queryParts.push('name=' + encodeURIComponent(cleanName));
-                if (cleanPhone) queryParts.push('phone=' + encodeURIComponent(cleanPhone));
-                if (getDetailAndExploreExtension() === '.php') {
-                    queryParts.push('runtime=php');
-                }
-
-                window.location.href = 'reservation-ticket.html?' + queryParts.join('&');
-            } catch (_) {
-                setReservationSubmitLock(form, false);
-            }
+            submitReservationToApi(form, currentRestaurant, payload);
         });
     }
 }
@@ -6618,10 +7165,6 @@ async function reconcileReservationAfterHydration() {
     return null;
 }
 
-/**
- * Initializes reservation form UI state, catalog hydration lifecycle, and validation
- * for pages/reservation.html. Remains a client-side interactive preview.
- */
 function initReservation() {
     const reservationFlow = $('.reservation-flow');
     if (!reservationFlow) return;
@@ -6668,8 +7211,111 @@ function initReservation() {
 }
 
 // ==========================================
-// Reservation Ticket
+// Reservation Ticket (M3.3C5 Step 03 — Live API Retrieval, Guest Lookup & Cancellation)
 // ==========================================
+
+function getReservationStatusPresentation(rawStatus) {
+    const status = typeof rawStatus === 'string' ? rawStatus.trim().toLowerCase() : 'pending';
+    switch (status) {
+        case 'confirmed':
+            return {
+                status: 'confirmed',
+                badgeLabel: 'CONFIRMED',
+                badgeClass: 'status-confirmed text-xs sm:text-sm font-bold uppercase tracking-wider text-green',
+                dashboardBadgeLabel: 'Confirmed',
+                dashboardBadgeClass: 'badge badge-success',
+                heading: 'Reservation Confirmed',
+                headingClass: 'text-3xl sm:text-4xl font-bold tracking-tight text-green leading-tight mb-2',
+                subtitle: 'Your table reservation is confirmed by the restaurant. Present your booking code when you arrive.',
+                caption: 'CONFIRMED RESERVATION REFERENCE',
+                noticeTitle: 'Arrival Instructions',
+                noticeBody: 'Present this booking code to the restaurant host upon arrival. Please arrive within 15 minutes of your scheduled reservation time.',
+                canGuestCancel: false,
+                isUpcomingActive: true,
+            };
+        case 'cancelled':
+            return {
+                status: 'cancelled',
+                badgeLabel: 'CANCELLED',
+                badgeClass: 'status-cancelled text-xs sm:text-sm font-bold uppercase tracking-wider text-terracotta',
+                dashboardBadgeLabel: 'Cancelled',
+                dashboardBadgeClass: 'badge badge-neutral',
+                heading: 'Reservation Cancelled',
+                headingClass: 'text-3xl sm:text-4xl font-bold tracking-tight text-dark leading-tight mb-2',
+                subtitle: 'This reservation has been cancelled and is no longer active.',
+                caption: 'CANCELLED BOOKING REFERENCE',
+                noticeTitle: 'Cancellation Recorded',
+                noticeBody: 'This reservation was cancelled. To book another table, visit the restaurant page and submit a new request.',
+                canGuestCancel: false,
+                isUpcomingActive: false,
+            };
+        case 'rejected':
+            return {
+                status: 'rejected',
+                badgeLabel: 'DECLINED',
+                badgeClass: 'status-rejected text-xs sm:text-sm font-bold uppercase tracking-wider text-terracotta',
+                dashboardBadgeLabel: 'Declined',
+                dashboardBadgeClass: 'badge badge-neutral',
+                heading: 'Reservation Declined',
+                headingClass: 'text-3xl sm:text-4xl font-bold tracking-tight text-dark leading-tight mb-2',
+                subtitle: 'The restaurant was unable to accommodate this reservation request.',
+                caption: 'DECLINED BOOKING REFERENCE',
+                noticeTitle: 'Request Declined',
+                noticeBody: 'Please explore another time slot or contact the restaurant directly for availability.',
+                canGuestCancel: false,
+                isUpcomingActive: false,
+            };
+        case 'completed':
+            return {
+                status: 'completed',
+                badgeLabel: 'COMPLETED',
+                badgeClass: 'status-completed text-xs sm:text-sm font-bold uppercase tracking-wider text-green',
+                dashboardBadgeLabel: 'Completed',
+                dashboardBadgeClass: 'badge badge-success',
+                heading: 'Reservation Completed',
+                headingClass: 'text-3xl sm:text-4xl font-bold tracking-tight text-green leading-tight mb-2',
+                subtitle: 'Thank you for dining through BiteMap. This reservation has been completed.',
+                caption: 'COMPLETED BOOKING REFERENCE',
+                noticeTitle: 'Visit Completed',
+                noticeBody: 'This reservation is part of your completed dining history.',
+                canGuestCancel: false,
+                isUpcomingActive: false,
+            };
+        case 'no_show':
+            return {
+                status: 'no_show',
+                badgeLabel: 'NO-SHOW',
+                badgeClass: 'status-noshow text-xs sm:text-sm font-bold uppercase tracking-wider text-dark/65',
+                dashboardBadgeLabel: 'No-Show',
+                dashboardBadgeClass: 'badge badge-neutral',
+                heading: 'Reservation Expired (No-Show)',
+                headingClass: 'text-3xl sm:text-4xl font-bold tracking-tight text-dark leading-tight mb-2',
+                subtitle: 'This reservation window has passed and was recorded as a no-show.',
+                caption: 'EXPIRED BOOKING REFERENCE',
+                noticeTitle: 'Reservation Window Passed',
+                noticeBody: 'This reservation is no longer active.',
+                canGuestCancel: false,
+                isUpcomingActive: false,
+            };
+        case 'pending':
+        default:
+            return {
+                status: 'pending',
+                badgeLabel: 'PENDING CONFIRMATION',
+                badgeClass: 'status-pending text-xs sm:text-sm font-bold uppercase tracking-wider text-terracotta',
+                dashboardBadgeLabel: 'Pending Confirmation',
+                dashboardBadgeClass: 'badge badge-primary',
+                heading: 'Reservation Request Submitted',
+                headingClass: 'text-3xl sm:text-4xl font-bold tracking-tight text-green leading-tight mb-2',
+                subtitle: 'Your booking request has been saved and is awaiting restaurant confirmation.',
+                caption: 'AWAITING RESTAURANT CONFIRMATION',
+                noticeTitle: 'Pending Restaurant Review',
+                noticeBody: 'Your reservation request is currently pending confirmation from the restaurant. You can cancel this pending request anytime from this ticket or your dashboard.',
+                canGuestCancel: true,
+                isUpcomingActive: true,
+            };
+    }
+}
 
 function setTicketNavigationExtensions() {
     const navExt = getDetailAndExploreExtension();
@@ -6710,7 +7356,7 @@ function showTicketLoadingState() {
 
         const p = document.createElement('p');
         p.className = 'text-lead text-muted text-base text-dark/65';
-        p.textContent = 'Verifying restaurant details from the BiteMap catalog.';
+        p.textContent = 'Verifying your reservation with the BiteMap server.';
 
         loadingEl.appendChild(h1);
         loadingEl.appendChild(p);
@@ -6719,7 +7365,7 @@ function showTicketLoadingState() {
     document.title = 'Loading Reservation Ticket… – BiteMap';
 }
 
-function showTicketFallbackNotice(titleText, descText) {
+function showTicketFallbackNotice(titleText, descText, prefillBookingCode = '') {
     removeTicketLoadingNotice();
     const fallbackEl = document.querySelector('[data-detail="ticket-fallback"]');
     const ticketContent = document.querySelector('[data-detail="ticket-content"]');
@@ -6734,170 +7380,200 @@ function showTicketFallbackNotice(titleText, descText) {
         const p = fallbackEl.querySelector('p');
         if (h1 && titleText) h1.textContent = titleText;
         if (p && descText) p.textContent = descText;
+        const codeInput = fallbackEl.querySelector('#ticket-lookup-code');
+        if (codeInput && prefillBookingCode && !codeInput.value) {
+            codeInput.value = prefillBookingCode;
+        }
     }
     setTicketNavigationExtensions();
     document.title = 'Reservation Ticket — BiteMap';
 }
 
-function scheduleTicketCatalogReconciliation() {
-    const readyPromise = getCatalogReady();
-    if (!readyPromise || typeof readyPromise.then !== 'function') return;
-    if (boundTicketCatalogPromises && boundTicketCatalogPromises.has(readyPromise)) return;
-    if (boundTicketCatalogPromises) boundTicketCatalogPromises.add(readyPromise);
-    readyPromise.then(() => {
-        reconcileTicketAfterHydration();
-    });
+function showTicketActionFeedback(message, kind = 'info') {
+    const feedbackEl = document.querySelector('[data-detail="ticket-action-feedback"]');
+    if (!feedbackEl) return;
+    if (!message) {
+        feedbackEl.textContent = '';
+        feedbackEl.style.display = 'none';
+        feedbackEl.removeAttribute('data-feedback-kind');
+        return;
+    }
+    feedbackEl.textContent = message;
+    feedbackEl.setAttribute('data-feedback-kind', kind);
+    feedbackEl.style.display = '';
 }
 
-function isMatchingPreviewRestaurant(preview, restaurant) {
-    if (!preview || !restaurant) return false;
-    const raw = preview.restaurantId;
-    const clean = typeof raw === 'number'
-        ? (Number.isFinite(raw) && Number.isInteger(raw) && raw > 0 ? String(raw) : '')
-        : (typeof raw === 'string' ? raw.trim() : '');
-    if (!clean) return false;
-
-    if (clean === restaurant.id || (typeof restaurant.slug === 'string' && restaurant.slug.trim() && clean === restaurant.slug.trim())) {
-        return true;
+async function fetchReservationByCodeFromApi(bookingCode, accessToken, signal = null) {
+    const cleanCode = typeof bookingCode === 'string' ? bookingCode.trim().toUpperCase() : '';
+    const cleanToken = typeof accessToken === 'string' ? accessToken.trim() : '';
+    if (!isValidPublicBookingCode(cleanCode) || !isValidReservationAccessToken(cleanToken)) {
+        return { status: 'invalid-credentials', httpStatus: 400, reservation: null, message: 'Please provide a valid booking code and access token.' };
+    }
+    if (typeof fetch !== 'function') {
+        return { status: 'network-error', httpStatus: 0, reservation: null, message: 'Network client is unavailable.' };
     }
 
-    if (/^\d+$/.test(clean)) {
-        const numericId = Number(clean);
-        if (Number.isFinite(restaurant.db_id) && restaurant.db_id === numericId) {
-            return true;
-        }
-        const matched = getRestaurantById(clean);
-        if (matched && matched.id === restaurant.id) {
-            return true;
-        }
-    }
+    try {
+        const url = `${resolveReservationsApiUrl()}/${encodeURIComponent(cleanCode)}`;
+        const fetchInit = {
+            method: 'GET',
+            headers: {
+                Accept: 'application/json',
+                'X-Reservation-Token': cleanToken,
+            },
+        };
+        if (signal) fetchInit.signal = signal;
 
-    return false;
+        const response = await fetch(url, fetchInit);
+        if (signal && signal.aborted) {
+            return { status: 'aborted', httpStatus: 0, reservation: null, message: '' };
+        }
+        if (!response) {
+            return { status: 'network-error', httpStatus: 0, reservation: null, message: 'No response from reservation service.' };
+        }
+
+        let body = null;
+        try {
+            body = await response.json();
+        } catch (_) {
+            body = null;
+        }
+        if (signal && signal.aborted) {
+            return { status: 'aborted', httpStatus: 0, reservation: null, message: '' };
+        }
+
+        if (response.status === 200 && body && body.status === 'success' && body.data) {
+            return { status: 'found', httpStatus: 200, reservation: body.data, message: body.message || '' };
+        }
+        if (response.status === 404) {
+            return {
+                status: 'not-found',
+                httpStatus: 404,
+                reservation: null,
+                message: (body && body.message) || 'Reservation not found or access credentials are invalid.',
+            };
+        }
+        if (response.status === 429) {
+            return {
+                status: 'rate-limited',
+                httpStatus: 429,
+                reservation: null,
+                message: (body && body.message) || 'Too many reservation requests. Please wait before trying again.',
+            };
+        }
+        return {
+            status: 'server-error',
+            httpStatus: response.status,
+            reservation: null,
+            message: (body && body.message) || 'Unable to verify reservation ticket at this time.',
+        };
+    } catch (err) {
+        if (err && err.name === 'AbortError') {
+            return { status: 'aborted', httpStatus: 0, reservation: null, message: '' };
+        }
+        return {
+            status: 'network-error',
+            httpStatus: 0,
+            reservation: null,
+            message: 'Unable to reach the reservation service. Please check your connection and try again.',
+        };
+    }
 }
 
-async function reconcileTicketAfterHydration() {
+async function cancelReservationViaApi(bookingCode, accessToken, reason = null) {
+    const cleanCode = typeof bookingCode === 'string' ? bookingCode.trim().toUpperCase() : '';
+    const cleanToken = typeof accessToken === 'string' ? accessToken.trim() : '';
+    if (!isValidPublicBookingCode(cleanCode) || !isValidReservationAccessToken(cleanToken)) {
+        return { status: 'invalid-credentials', httpStatus: 404, reservation: null, message: 'Missing or invalid access token for cancellation.' };
+    }
+    if (typeof fetch !== 'function') {
+        return { status: 'network-error', httpStatus: 0, reservation: null, message: 'Network client is unavailable.' };
+    }
+
+    try {
+        const url = `${resolveReservationsApiUrl()}/${encodeURIComponent(cleanCode)}/cancel`;
+        const payload = {};
+        if (typeof reason === 'string' && reason.trim()) {
+            payload.reason = reason.trim().slice(0, 255);
+        }
+
+        const response = await fetch(url, {
+            method: 'POST',
+            headers: {
+                Accept: 'application/json',
+                'Content-Type': 'application/json',
+                'X-Reservation-Token': cleanToken,
+            },
+            body: JSON.stringify(payload),
+        });
+
+        if (!response) {
+            return { status: 'network-error', httpStatus: 0, reservation: null, message: 'No response from reservation service.' };
+        }
+
+        let body = null;
+        try {
+            body = await response.json();
+        } catch (_) {
+            body = null;
+        }
+
+        if (response.status === 200 && body && body.status === 'success' && body.data) {
+            upsertReservationWalletEntry(body.data, cleanToken);
+            return {
+                status: 'cancelled',
+                httpStatus: 200,
+                reservation: body.data,
+                message: body.message || 'Reservation cancelled successfully.',
+            };
+        }
+        if (response.status === 409) {
+            if (body && body.data) {
+                upsertReservationWalletEntry(body.data, cleanToken);
+            }
+            return {
+                status: 'rejected-transition',
+                httpStatus: 409,
+                reservation: (body && body.data) || null,
+                message: (body && body.message) || 'This reservation can no longer be cancelled.',
+            };
+        }
+        if (response.status === 404) {
+            return {
+                status: 'not-found',
+                httpStatus: 404,
+                reservation: null,
+                message: (body && body.message) || 'Reservation not found or access token is invalid.',
+            };
+        }
+        if (response.status === 429) {
+            return {
+                status: 'rate-limited',
+                httpStatus: 429,
+                reservation: null,
+                message: (body && body.message) || 'Too many cancellation requests. Please wait before trying again.',
+            };
+        }
+        return {
+            status: 'server-error',
+            httpStatus: response.status,
+            reservation: null,
+            message: (body && body.message) || 'Unable to cancel reservation right now. Please try again.',
+        };
+    } catch (_) {
+        return {
+            status: 'network-error',
+            httpStatus: 0,
+            reservation: null,
+            message: 'Network error while attempting to cancel reservation. Please try again.',
+        };
+    }
+}
+
+function renderVerifiedReservationTicket(reservation, accessToken) {
+    removeTicketLoadingNotice();
     const fallbackEl = document.querySelector('[data-detail="ticket-fallback"]');
     const ticketContent = document.querySelector('[data-detail="ticket-content"]');
-    const printBtn = $('.btn-print-ticket');
-    const ticketName = document.querySelector('[data-detail="ticket-restaurant-name"]') || $('.ticket-restaurant h3') || $('.ticket-restaurant h2');
-    if (!ticketName && !printBtn && !fallbackEl) return null;
-
-    const params = new URLSearchParams(window.location.search);
-    const rawId = params.get('id') || params.get('restaurant');
-    const cleanId = rawId ? rawId.trim() : '';
-
-    if (!cleanId) {
-        showTicketFallbackNotice(
-            'No Active Reservation',
-            'Please choose a restaurant and submit a reservation preview to view a ticket.'
-        );
-        return null;
-    }
-
-    const result = await resolveRestaurantWithCatalogFallback(cleanId, ticketAbortRef);
-    if (result.state === 'aborted') return undefined;
-
-    removeTicketLoadingNotice();
-
-    if (result.state === 'unavailable') {
-        showTicketFallbackNotice(
-            'Catalog Service Unavailable',
-            'We could not verify this reservation ticket while the live catalog service is offline. Please try again later.'
-        );
-        return null;
-    }
-
-    const restaurant = result.restaurant;
-    if (!restaurant) {
-        showTicketFallbackNotice(
-            'No Active Reservation',
-            'The requested restaurant was not found in the BiteMap catalog.'
-        );
-        return null;
-    }
-
-    if (!hasReservationCapability(restaurant)) {
-        showTicketFallbackNotice(
-            'Online Reservations Unavailable',
-            `Online reservations are currently unavailable for ${restaurant.name}.`
-        );
-        return null;
-    }
-
-    // Validate required booking fields with matching session preview fallback only
-    const preview = readStoredPreviewReservation();
-    const previewMatches = isMatchingPreviewRestaurant(preview, restaurant);
-
-    const urlDateRaw = params.get('date');
-    const urlTimeRaw = params.get('time');
-    const urlGuestsRaw = params.get('guests');
-    const urlNameRaw = params.get('name');
-
-    let finalDate = '';
-    if (urlDateRaw !== null && urlDateRaw.trim() !== '') {
-        if (!isValidReservationDateString(urlDateRaw)) {
-            showTicketFallbackNotice(
-                'Incomplete Reservation Details',
-                'The reservation date in this ticket link is invalid. Please generate a fresh reservation preview.'
-            );
-            return null;
-        }
-        finalDate = urlDateRaw.trim();
-    } else if (previewMatches && isValidReservationDateString(preview.date)) {
-        finalDate = preview.date.trim();
-    }
-
-    let finalTime = '';
-    if (urlTimeRaw !== null && urlTimeRaw.trim() !== '') {
-        if (!isValidReservationTimeString(urlTimeRaw)) {
-            showTicketFallbackNotice(
-                'Incomplete Reservation Details',
-                'The reservation time in this ticket link is invalid. Please generate a fresh reservation preview.'
-            );
-            return null;
-        }
-        finalTime = urlTimeRaw.trim();
-    } else if (previewMatches && isValidReservationTimeString(preview.time)) {
-        finalTime = preview.time.trim();
-    }
-
-    let finalGuests = '';
-    if (urlGuestsRaw !== null && urlGuestsRaw.trim() !== '') {
-        if (!isValidReservationGuestCount(urlGuestsRaw)) {
-            showTicketFallbackNotice(
-                'Incomplete Reservation Details',
-                'The guest count in this ticket link is invalid. Please generate a fresh reservation preview.'
-            );
-            return null;
-        }
-        finalGuests = urlGuestsRaw.trim();
-    } else if (previewMatches && isValidReservationGuestCount(preview.guests)) {
-        finalGuests = preview.guests.trim();
-    }
-
-    if (!finalDate || !finalTime || !finalGuests) {
-        showTicketFallbackNotice(
-            'Incomplete Reservation Details',
-            'Date, time, and guest count are required to display a reservation preview ticket.'
-        );
-        return null;
-    }
-
-    let finalName = '';
-    if (urlNameRaw !== null && urlNameRaw.trim() !== '') {
-        finalName = urlNameRaw.trim().slice(0, 100);
-    } else if (previewMatches && typeof preview.name === 'string' && preview.name.trim()) {
-        finalName = preview.name.trim().slice(0, 100);
-    }
-
-    const viewRestaurantBtn = document.querySelector('[data-detail="ticket-view-restaurant"]') || $('.ticket-actions a.btn-primary');
-    const ticketCategory = document.querySelector('[data-detail="ticket-restaurant-category"]') || $('.ticket-restaurant p');
-    const ticketDate = document.querySelector('[data-detail="ticket-date"]');
-    const ticketTime = document.querySelector('[data-detail="ticket-time"]');
-    const ticketGuests = document.querySelector('[data-detail="ticket-guests"]');
-    const ticketGuestItem = document.querySelector('[data-detail="ticket-guest-item"]');
-    const ticketGuestName = document.querySelector('[data-detail="ticket-guest-name"]');
-
     if (fallbackEl) {
         fallbackEl.style.display = 'none';
         fallbackEl.setAttribute('aria-hidden', 'true');
@@ -6907,35 +7583,449 @@ async function reconcileTicketAfterHydration() {
         ticketContent.removeAttribute('aria-hidden');
     }
 
-    const navExt = getDetailAndExploreExtension();
-    if (ticketName) ticketName.textContent = restaurant.name;
-    if (ticketCategory) {
-        const parts = [restaurant.category];
-        if (restaurant.cuisine) parts.push(restaurant.cuisine);
-        ticketCategory.textContent = parts.filter(Boolean).join(' · ');
-    }
-    if (viewRestaurantBtn) {
-        viewRestaurantBtn.setAttribute('href', `restaurant${navExt}?id=${encodeURIComponent(restaurant.id)}`);
-    }
-    setTicketNavigationExtensions();
+    const pres = getReservationStatusPresentation(reservation.status);
+    const restObj = (reservation.restaurant && typeof reservation.restaurant === 'object') ? reservation.restaurant : null;
+    const restSlug = (restObj && (restObj.slug || restObj.id)) || reservation.restaurant_id || '';
+    const catalogRest = restSlug ? getRestaurantById(restSlug) : null;
+    const displayRestName = (restObj && restObj.name) || reservation.restaurant_name || (catalogRest && catalogRest.name) || 'Restaurant';
+    const catParts = [];
+    if (restObj && restObj.category) catParts.push(restObj.category);
+    else if (catalogRest && catalogRest.category) catParts.push(catalogRest.category);
+    if (restObj && restObj.cuisine) catParts.push(restObj.cuisine);
+    else if (catalogRest && catalogRest.cuisine) catParts.push(catalogRest.cuisine);
+    const displayCategory = catParts.filter(Boolean).join(' · ') || reservation.category || '—';
 
-    if (ticketDate) ticketDate.textContent = formatReservationDateDisplay(finalDate);
-    if (ticketTime) ticketTime.textContent = finalTime;
+    const headingEl = document.querySelector('[data-detail="ticket-heading"]') || document.getElementById('ticket-heading');
+    const subtitleEl = document.querySelector('[data-detail="ticket-subtitle"]');
+    const statusBadgeEl = document.querySelector('[data-detail="ticket-status"]');
+    const ticketName = document.querySelector('[data-detail="ticket-restaurant-name"]') || $('.ticket-restaurant h3') || $('.ticket-restaurant h2');
+    const ticketCategory = document.querySelector('[data-detail="ticket-restaurant-category"]') || $('.ticket-restaurant p');
+    const ticketCodeEl = document.querySelector('[data-detail="ticket-booking-code"]');
+    const ticketCodeBoxEl = document.querySelector('[data-detail="ticket-code-box"]');
+    const qrCaptionEl = document.querySelector('[data-detail="qr-demo-notice"]');
+    const noticeTitleEl = document.querySelector('[data-detail="ticket-notice-title"]');
+    const noticeBodyEl = document.querySelector('[data-detail="ticket-notice-body"]');
+    const ticketDate = document.querySelector('[data-detail="ticket-date"]');
+    const ticketTime = document.querySelector('[data-detail="ticket-time"]');
+    const ticketGuests = document.querySelector('[data-detail="ticket-guests"]');
+    const ticketGuestItem = document.querySelector('[data-detail="ticket-guest-item"]');
+    const ticketGuestName = document.querySelector('[data-detail="ticket-guest-name"]');
+    const ticketNotesItem = document.querySelector('[data-detail="ticket-notes-item"]');
+    const ticketNotes = document.querySelector('[data-detail="ticket-notes"]');
+    const ticketCancelItem = document.querySelector('[data-detail="ticket-cancel-item"]');
+    const ticketCancelInfo = document.querySelector('[data-detail="ticket-cancel-info"]');
+    const viewRestaurantBtn = document.querySelector('[data-detail="ticket-view-restaurant"]') || $('.ticket-actions a.btn-primary');
+    const cancelBtn = document.querySelector('[data-detail="ticket-cancel-btn"]');
+
+    if (headingEl) {
+        headingEl.className = pres.headingClass;
+        headingEl.textContent = pres.heading;
+    }
+    if (subtitleEl) subtitleEl.textContent = pres.subtitle;
+    if (statusBadgeEl) {
+        statusBadgeEl.className = pres.badgeClass;
+        statusBadgeEl.textContent = pres.badgeLabel;
+    }
+    if (ticketName) ticketName.textContent = displayRestName;
+    if (ticketCategory) ticketCategory.textContent = displayCategory;
+    if (ticketCodeEl) ticketCodeEl.textContent = reservation.booking_code || '—';
+    if (ticketCodeBoxEl) ticketCodeBoxEl.textContent = reservation.booking_code || 'BM-RESERVATION';
+    if (qrCaptionEl) qrCaptionEl.textContent = pres.caption;
+    if (noticeTitleEl) noticeTitleEl.textContent = pres.noticeTitle;
+    if (noticeBodyEl) noticeBodyEl.textContent = pres.noticeBody;
+
+    const cleanDate = typeof reservation.date === 'string' ? reservation.date.trim() : '';
+    const cleanTime = typeof reservation.time === 'string' ? reservation.time.trim() : '';
+    const cleanGuests = typeof reservation.guests === 'string' || typeof reservation.guests === 'number'
+        ? String(reservation.guests).trim()
+        : '';
+    const cleanGuestName = typeof reservation.name === 'string' ? reservation.name.trim() : '';
+    const cleanNotes = typeof reservation.notes === 'string' ? reservation.notes.trim() : '';
+
+    if (ticketDate) ticketDate.textContent = cleanDate ? formatReservationDateDisplay(cleanDate) : '—';
+    if (ticketTime) ticketTime.textContent = cleanTime || '—';
     if (ticketGuests) {
-        ticketGuests.textContent = finalGuests === '1' ? '1 Guest' : `${finalGuests} Guests`;
+        ticketGuests.textContent = cleanGuests ? (cleanGuests === '1' ? '1 Guest' : `${cleanGuests} Guests`) : '—';
     }
     if (ticketGuestName && ticketGuestItem) {
-        if (finalName) {
-            ticketGuestName.textContent = finalName;
+        if (cleanGuestName) {
+            ticketGuestName.textContent = cleanGuestName;
             ticketGuestItem.style.display = '';
         } else {
             ticketGuestName.textContent = '—';
             ticketGuestItem.style.display = 'none';
         }
     }
+    if (ticketNotes && ticketNotesItem) {
+        if (cleanNotes) {
+            ticketNotes.textContent = cleanNotes;
+            ticketNotesItem.style.display = '';
+        } else {
+            ticketNotes.textContent = '—';
+            ticketNotesItem.style.display = 'none';
+        }
+    }
+    if (ticketCancelInfo && ticketCancelItem) {
+        if (pres.status === 'cancelled') {
+            const reasonPart = typeof reservation.cancellation_reason === 'string' && reservation.cancellation_reason.trim()
+                ? `Reason: ${reservation.cancellation_reason.trim()}`
+                : 'Cancelled by guest';
+            ticketCancelInfo.textContent = reasonPart;
+            ticketCancelItem.style.display = '';
+        } else {
+            ticketCancelInfo.textContent = '—';
+            ticketCancelItem.style.display = 'none';
+        }
+    }
 
-    document.title = `Reservation Ticket – ${restaurant.name} – BiteMap`;
-    return restaurant;
+    const navExt = getDetailAndExploreExtension();
+    if (viewRestaurantBtn) {
+        if (restSlug) {
+            viewRestaurantBtn.setAttribute('href', `restaurant${navExt}?id=${encodeURIComponent(restSlug)}`);
+            viewRestaurantBtn.style.display = '';
+        } else {
+            viewRestaurantBtn.setAttribute('href', `explore${navExt}`);
+        }
+    }
+    setTicketNavigationExtensions();
+
+    if (reservation && typeof reservation.booking_code === 'string' && isValidReservationAccessToken(accessToken)) {
+        const cleanCode = reservation.booking_code.trim().toUpperCase();
+        const cleanTok = accessToken.trim();
+        if (isValidPublicBookingCode(cleanCode)) {
+            lastVerifiedTicketState = {
+                bookingCode: cleanCode,
+                accessToken: cleanTok,
+                reservation,
+            };
+            lastTicketCandidateKey = `${cleanCode}:${cleanTok}`;
+        }
+    }
+
+    if (cancelBtn) {
+        if (pres.canGuestCancel && isValidReservationAccessToken(accessToken)) {
+            cancelBtn.style.display = '';
+            cancelBtn.disabled = false;
+            cancelBtn.removeAttribute('aria-disabled');
+            cancelBtn.textContent = 'Cancel Reservation';
+            cancelBtn.onclick = async (e) => {
+                e.preventDefault();
+                if (cancelBtn.disabled || ticketCancelInFlight) return;
+                ticketCancelInFlight = true;
+                const cancelSeq = ++ticketRequestSeq;
+                if (ticketAbortRef.controller && typeof ticketAbortRef.controller.abort === 'function') {
+                    ticketAbortRef.controller.abort();
+                }
+                cancelBtn.disabled = true;
+                cancelBtn.setAttribute('aria-disabled', 'true');
+                cancelBtn.textContent = 'Cancelling…';
+                showTicketActionFeedback('', 'info');
+
+                const outcome = await cancelReservationViaApi(reservation.booking_code, accessToken);
+                ticketCancelInFlight = false;
+                if (cancelSeq !== ticketRequestSeq) return;
+                if (outcome.status === 'cancelled' && outcome.reservation) {
+                    renderVerifiedReservationTicket(outcome.reservation, accessToken);
+                    showTicketActionFeedback(outcome.message || 'Reservation cancelled successfully.', 'success');
+                } else if (outcome.status === 'rejected-transition') {
+                    if (outcome.reservation) {
+                        renderVerifiedReservationTicket(outcome.reservation, accessToken);
+                    } else {
+                        cancelBtn.style.display = 'none';
+                    }
+                    showTicketActionFeedback(outcome.message, 'error');
+                } else {
+                    cancelBtn.disabled = false;
+                    cancelBtn.removeAttribute('aria-disabled');
+                    cancelBtn.textContent = 'Cancel Reservation';
+                    showTicketActionFeedback(outcome.message, 'error');
+                }
+            };
+        } else {
+            cancelBtn.style.display = 'none';
+            cancelBtn.onclick = null;
+        }
+    }
+
+    document.title = `Reservation Ticket – ${displayRestName} – BiteMap`;
+    return reservation;
+}
+
+function syncTicketRestaurantMetadataWithCatalog(reservation) {
+    if (!reservation || typeof reservation !== 'object') return;
+    const restObj = (reservation.restaurant && typeof reservation.restaurant === 'object') ? reservation.restaurant : null;
+    const restSlug = (restObj && (restObj.slug || restObj.id)) || reservation.restaurant_id || '';
+    const catalogRest = restSlug ? getRestaurantById(restSlug) : null;
+    const displayRestName = (restObj && restObj.name) || reservation.restaurant_name || (catalogRest && catalogRest.name) || 'Restaurant';
+    const catParts = [];
+    if (restObj && restObj.category) catParts.push(restObj.category);
+    else if (catalogRest && catalogRest.category) catParts.push(catalogRest.category);
+    if (restObj && restObj.cuisine) catParts.push(restObj.cuisine);
+    else if (catalogRest && catalogRest.cuisine) catParts.push(catalogRest.cuisine);
+    const displayCategory = catParts.filter(Boolean).join(' · ') || reservation.category || '—';
+
+    const ticketName = document.querySelector('[data-detail="ticket-restaurant-name"]') || $('.ticket-restaurant h3') || $('.ticket-restaurant h2');
+    const ticketCategory = document.querySelector('[data-detail="ticket-restaurant-category"]') || $('.ticket-restaurant p');
+    const viewRestaurantBtn = document.querySelector('[data-detail="ticket-view-restaurant"]') || $('.ticket-actions a.btn-primary');
+
+    if (ticketName) ticketName.textContent = displayRestName;
+    if (ticketCategory) ticketCategory.textContent = displayCategory;
+
+    const navExt = getDetailAndExploreExtension();
+    if (viewRestaurantBtn) {
+        if (restSlug) {
+            viewRestaurantBtn.setAttribute('href', `restaurant${navExt}?id=${encodeURIComponent(restSlug)}`);
+            viewRestaurantBtn.style.display = '';
+        } else {
+            viewRestaurantBtn.setAttribute('href', `explore${navExt}`);
+        }
+    }
+    setTicketNavigationExtensions();
+    document.title = `Reservation Ticket – ${displayRestName} – BiteMap`;
+}
+
+function bindTicketCredentialLookupForm() {
+    const lookupForm = document.querySelector('[data-detail="ticket-lookup-form"]');
+    if (!lookupForm || lookupForm.dataset.lookupBound) return;
+    lookupForm.dataset.lookupBound = 'true';
+
+    const codeInput = lookupForm.querySelector('#ticket-lookup-code');
+    const tokenInput = lookupForm.querySelector('#ticket-lookup-token');
+    const feedbackEl = lookupForm.querySelector('[data-detail="ticket-lookup-feedback"]');
+    const submitBtn = lookupForm.querySelector('button[type="submit"]');
+
+    function showLookupFeedback(msg) {
+        if (!feedbackEl) return;
+        feedbackEl.textContent = msg;
+        feedbackEl.style.display = msg ? '' : 'none';
+    }
+
+    lookupForm.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        if (lookupForm.dataset.submitting === 'true') return;
+
+        const rawCode = codeInput ? codeInput.value.trim().toUpperCase() : '';
+        const rawToken = tokenInput ? tokenInput.value.trim() : '';
+
+        // Immediately clear secret token input on submit for security hygiene
+        if (tokenInput) {
+            tokenInput.value = '';
+        }
+
+        if (!isValidPublicBookingCode(rawCode)) {
+            showLookupFeedback('Please enter a valid booking code (for example: BM-261125-ABCDEF).');
+            return;
+        }
+        if (!isValidReservationAccessToken(rawToken)) {
+            showLookupFeedback('Please enter a valid private access token (at least 16 characters).');
+            return;
+        }
+
+        showLookupFeedback('');
+        lookupForm.dataset.submitting = 'true';
+        if (submitBtn) {
+            submitBtn.disabled = true;
+            submitBtn.textContent = 'Retrieving…';
+        }
+
+        const lookupSeq = ++ticketRequestSeq;
+        if (ticketAbortRef.controller && typeof ticketAbortRef.controller.abort === 'function') {
+            ticketAbortRef.controller.abort();
+        }
+        ticketAbortRef.controller = typeof AbortController === 'function' ? new AbortController() : null;
+        const signal = ticketAbortRef.controller ? ticketAbortRef.controller.signal : null;
+
+        const outcome = await fetchReservationByCodeFromApi(rawCode, rawToken, signal);
+        delete lookupForm.dataset.submitting;
+        if (submitBtn) {
+            submitBtn.disabled = false;
+            submitBtn.textContent = 'Retrieve Ticket';
+        }
+        if (outcome.status === 'aborted' || lookupSeq !== ticketRequestSeq) {
+            return;
+        }
+
+        if (outcome.status === 'found' && outcome.reservation) {
+            upsertReservationWalletEntry(outcome.reservation, rawToken);
+            showTicketActionFeedback('', 'info');
+            renderVerifiedReservationTicket(outcome.reservation, rawToken);
+        } else {
+            showLookupFeedback(outcome.message || 'Reservation not found or access credentials are invalid.');
+        }
+    });
+}
+
+function scheduleTicketCatalogReconciliation() {
+    const readyPromise = getCatalogReady();
+    if (!readyPromise || typeof readyPromise.then !== 'function') return;
+    if (boundTicketCatalogPromises && boundTicketCatalogPromises.has(readyPromise)) return;
+    if (boundTicketCatalogPromises) boundTicketCatalogPromises.add(readyPromise);
+    readyPromise.then(() => {
+        reconcileTicketAfterHydration({ catalogHydrationOnly: true });
+    });
+}
+
+function resolveCandidateTicketWalletEntry(params) {
+    const rawCode = params.get('code') || params.get('booking_code') || '';
+    const cleanCode = rawCode.trim().toUpperCase();
+    if (cleanCode) {
+        if (!isValidPublicBookingCode(cleanCode)) {
+            return { bookingCode: cleanCode, walletEntry: null, isMalformedCode: true };
+        }
+        return {
+            bookingCode: cleanCode,
+            walletEntry: getReservationWalletEntry(cleanCode),
+            isMalformedCode: false,
+        };
+    }
+
+    const rawId = (params.get('id') || params.get('restaurant') || '').trim();
+    const wallet = loadReservationWallet();
+
+    if (rawId) {
+        const resolvedRest = getRestaurantById(rawId);
+        const canonicalId = resolvedRest ? resolvedRest.id : rawId;
+        const matchForRest = wallet.find(entry => entry.restaurant_id === canonicalId || entry.restaurant_id === rawId);
+        if (matchForRest) {
+            return { bookingCode: matchForRest.booking_code, walletEntry: matchForRest, isMalformedCode: false };
+        }
+    }
+
+    try {
+        if (typeof window !== 'undefined' && window.sessionStorage) {
+            const activeCode = (window.sessionStorage.getItem(RESERVATION_ACTIVE_CODE_STORAGE_KEY) || '').trim().toUpperCase();
+            if (isValidPublicBookingCode(activeCode)) {
+                const matchActive = getReservationWalletEntry(activeCode);
+                if (matchActive && (!rawId || matchActive.restaurant_id === rawId)) {
+                    return { bookingCode: activeCode, walletEntry: matchActive, isMalformedCode: false };
+                }
+            }
+        }
+    } catch (_) {}
+
+    if (!rawId && wallet.length > 0) {
+        return { bookingCode: wallet[0].booking_code, walletEntry: wallet[0], isMalformedCode: false };
+    }
+
+    return { bookingCode: '', walletEntry: null, isMalformedCode: false };
+}
+
+async function reconcileTicketAfterHydration(options = {}) {
+    const catalogHydrationOnly = Boolean(options && options.catalogHydrationOnly);
+    const fallbackEl = document.querySelector('[data-detail="ticket-fallback"]');
+    const printBtn = $('.btn-print-ticket');
+    const ticketName = document.querySelector('[data-detail="ticket-restaurant-name"]') || $('.ticket-restaurant h3') || $('.ticket-restaurant h2');
+    if (!ticketName && !printBtn && !fallbackEl) return null;
+
+    bindTicketCredentialLookupForm();
+
+    const params = new URLSearchParams(window.location.search);
+    const candidate = resolveCandidateTicketWalletEntry(params);
+
+    if (candidate.isMalformedCode) {
+        lastTicketCandidateKey = `malformed:${candidate.bookingCode}`;
+        showTicketFallbackNotice(
+            'Invalid Booking Code',
+            'The booking code in this link is not valid. Please check your booking code and enter your credentials below.'
+        );
+        return null;
+    }
+
+    if (!candidate.bookingCode) {
+        lastTicketCandidateKey = 'empty';
+        showTicketFallbackNotice(
+            'No Active Reservation',
+            'Enter your booking code and private access token below to retrieve a reservation, or explore restaurants to submit a new request.'
+        );
+        return null;
+    }
+
+    if (!candidate.walletEntry || !isValidReservationAccessToken(candidate.walletEntry.access_token)) {
+        lastTicketCandidateKey = `unauthenticated:${candidate.bookingCode}`;
+        showTicketFallbackNotice(
+            'Access Token Required',
+            `Booking code ${candidate.bookingCode} requires its private access token to view or cancel. Enter your access token below.`,
+            candidate.bookingCode
+        );
+        return null;
+    }
+
+    const candidateKey = `${candidate.bookingCode}:${candidate.walletEntry.access_token.trim()}`;
+
+    if (catalogHydrationOnly && candidateKey === lastTicketCandidateKey && ticketRequestSeq > 0) {
+        if (activeTicketRequestPromise) {
+            const inflightResult = await activeTicketRequestPromise;
+            if (lastVerifiedTicketState && lastVerifiedTicketState.bookingCode === candidate.bookingCode) {
+                syncTicketRestaurantMetadataWithCatalog(lastVerifiedTicketState.reservation);
+            }
+            return inflightResult;
+        }
+        if (lastVerifiedTicketState && lastVerifiedTicketState.bookingCode === candidate.bookingCode) {
+            syncTicketRestaurantMetadataWithCatalog(lastVerifiedTicketState.reservation);
+            return lastVerifiedTicketState.reservation;
+        }
+        setTicketNavigationExtensions();
+        return null;
+    }
+
+    const requestSeq = ++ticketRequestSeq;
+    lastTicketCandidateKey = candidateKey;
+
+    if (ticketAbortRef.controller && typeof ticketAbortRef.controller.abort === 'function') {
+        ticketAbortRef.controller.abort();
+    }
+    ticketAbortRef.controller = typeof AbortController === 'function' ? new AbortController() : null;
+    const signal = ticketAbortRef.controller ? ticketAbortRef.controller.signal : null;
+
+    showTicketLoadingState();
+    const requestPromise = (async () => {
+        const outcome = await fetchReservationByCodeFromApi(
+            candidate.bookingCode,
+            candidate.walletEntry.access_token,
+            signal
+        );
+
+        if (outcome.status === 'aborted' || requestSeq !== ticketRequestSeq) return undefined;
+
+        if (outcome.status === 'found' && outcome.reservation) {
+            upsertReservationWalletEntry(outcome.reservation, candidate.walletEntry.access_token);
+            return renderVerifiedReservationTicket(outcome.reservation, candidate.walletEntry.access_token);
+        }
+
+        if (outcome.status === 'not-found') {
+            showTicketFallbackNotice(
+                'Reservation Not Found or Unauthorized',
+                outcome.message || 'We could not verify this reservation with the stored access token. Enter valid credentials below.',
+                candidate.bookingCode
+            );
+            return null;
+        }
+
+        if (outcome.status === 'rate-limited') {
+            showTicketFallbackNotice(
+                'Too Many Requests',
+                outcome.message || 'Too many reservation requests. Please wait a moment and try again.',
+                candidate.bookingCode
+            );
+            return null;
+        }
+
+        showTicketFallbackNotice(
+            'Reservation Service Unavailable',
+            outcome.message || 'We could not reach the reservation service right now. Your saved ticket credentials remain preserved in this browser.',
+            candidate.bookingCode
+        );
+        return null;
+    })();
+
+    activeTicketRequestPromise = requestPromise;
+    try {
+        return await requestPromise;
+    } finally {
+        if (activeTicketRequestPromise === requestPromise) {
+            activeTicketRequestPromise = null;
+        }
+    }
 }
 
 function initReservationTicket() {
@@ -6958,32 +8048,16 @@ function initReservationTicket() {
         }
     }
 
-    const params = new URLSearchParams(window.location.search);
-    const rawId = params.get('id') || params.get('restaurant');
-    const cleanId = rawId ? rawId.trim() : '';
-
-    if (!cleanId) {
-        reconcileTicketAfterHydration();
-        return;
-    }
-
-    const catalogStatus = getCatalogStatus();
-    const syncRestaurant = getRestaurantById(cleanId);
-
-    if (!syncRestaurant && (catalogStatus === 'initial' || catalogStatus === 'loading')) {
-        showTicketLoadingState();
-        scheduleTicketCatalogReconciliation();
-        return;
-    }
-
-    if (syncRestaurant && (catalogStatus === 'initial' || catalogStatus === 'loading')) {
-        reconcileTicketAfterHydration();
-        scheduleTicketCatalogReconciliation();
-        return;
-    }
-
+    bindTicketCredentialLookupForm();
     reconcileTicketAfterHydration();
+    if (getCatalogStatus() === 'initial' || getCatalogStatus() === 'loading') {
+        scheduleTicketCatalogReconciliation();
+    }
 }
+
+// ==========================================
+// Dashboard Reservation Integration (M3.3C5 Step 03 — Batch Lookup & Guest Cancellation)
+// ==========================================
 
 function scheduleDashboardCatalogReconciliation() {
     const readyPromise = getCatalogReady();
@@ -6991,148 +8065,159 @@ function scheduleDashboardCatalogReconciliation() {
     if (boundDashboardCatalogPromises && boundDashboardCatalogPromises.has(readyPromise)) return;
     if (boundDashboardCatalogPromises) boundDashboardCatalogPromises.add(readyPromise);
     readyPromise.then(() => {
-        reconcileDashboardReservationPreview();
+        reconcileDashboardReservationPreview({ catalogHydrationOnly: true });
     });
 }
 
-async function reconcileDashboardReservationPreview() {
-    const dashboardHeader = $('.dashboard-header');
-    if (!dashboardHeader) return null;
+function showDashboardReservationFeedback(message, kind = 'info') {
+    const feedbackEl = document.querySelector('[data-detail="dashboard-reservation-feedback"]');
+    if (!feedbackEl) return;
+    if (!message) {
+        feedbackEl.textContent = '';
+        feedbackEl.style.display = 'none';
+        feedbackEl.removeAttribute('data-feedback-kind');
+        return;
+    }
+    feedbackEl.textContent = message;
+    feedbackEl.setAttribute('data-feedback-kind', kind);
+    feedbackEl.style.display = '';
+}
 
-    const upcomingEmpty = document.querySelector('[data-detail="upcoming-empty"]');
-    if (!upcomingEmpty) {
-        updateUpcomingReservationState();
-        return null;
+async function lookupReservationsBatchFromApi(walletEntries, signal = null) {
+    const entries = Array.isArray(walletEntries) ? walletEntries.slice(0, MAX_RESERVATION_WALLET_ENTRIES) : [];
+    const credentials = entries
+        .filter(e => e && isValidPublicBookingCode(e.booking_code) && isValidReservationAccessToken(e.access_token))
+        .map(e => ({
+            booking_code: e.booking_code,
+            access_token: e.access_token,
+        }));
+
+    if (credentials.length === 0) {
+        return { status: 'empty', httpStatus: 200, reservations: [], message: '' };
+    }
+    if (typeof fetch !== 'function') {
+        return { status: 'network-error', httpStatus: 0, reservations: [], message: 'Network client is unavailable.' };
     }
 
-    const section = upcomingEmpty.closest('.dashboard-section');
-    if (!section) return null;
+    try {
+        const url = `${resolveReservationsApiUrl()}/lookup`;
+        const fetchInit = {
+            method: 'POST',
+            headers: {
+                Accept: 'application/json',
+                'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({ credentials }),
+        };
+        if (signal) fetchInit.signal = signal;
 
-    // Preserve any existing preview storage key untouched during loading/offline
-    const preview = readStoredPreviewReservation();
-    const rawIdValue = preview ? preview.restaurantId : null;
-    const rawId = typeof rawIdValue === 'number'
-        ? (Number.isFinite(rawIdValue) && Number.isInteger(rawIdValue) && rawIdValue > 0 ? String(rawIdValue) : '')
-        : (typeof rawIdValue === 'string' ? rawIdValue.trim() : '');
-    if (!preview || !rawId) {
-        const existingCard = section.querySelector('[data-detail="upcoming-card"]');
-        if (existingCard) existingCard.remove();
-        updateUpcomingReservationState();
-        return null;
-    }
+        const response = await fetch(url, fetchInit);
+        if (signal && signal.aborted) {
+            return { status: 'aborted', httpStatus: 0, reservations: [], message: '' };
+        }
 
-    const rawPreviewDate = typeof preview.date === 'string' ? preview.date.trim() : '';
-    const rawPreviewTime = typeof preview.time === 'string' ? preview.time.trim() : '';
-    const rawPreviewGuests = typeof preview.guests === 'number'
-        ? (Number.isFinite(preview.guests) ? String(preview.guests).trim() : '')
-        : (typeof preview.guests === 'string' ? preview.guests.trim() : '');
-    const hasValidPreviewBooking =
-        isValidReservationDateString(rawPreviewDate) &&
-        isValidReservationTimeString(rawPreviewTime) &&
-        isValidReservationGuestCount(rawPreviewGuests);
+        if (!response) {
+            return { status: 'network-error', httpStatus: 0, reservations: [], message: 'No response from reservation service.' };
+        }
 
-    const catalogStatus = getCatalogStatus();
-    const catalogSource = getCatalogSource();
-    let rest = getRestaurantById(rawId);
-    let singleOutcomeStatus = rest ? 'found' : 'skipped';
-
-    if (!rest && catalogSource === 'laravel' && catalogStatus === 'ready') {
+        let body = null;
         try {
-            const single = await fetchSingleRestaurantFallback(rawId);
-            if (single && typeof single.status === 'string') {
-                singleOutcomeStatus = single.status;
-                if (single.status === 'found' && single.restaurant) {
-                    rest = single.restaurant;
-                }
-            } else {
-                singleOutcomeStatus = 'error';
-            }
+            body = await response.json();
         } catch (_) {
-            singleOutcomeStatus = 'error';
+            body = null;
         }
-    }
+        if (signal && signal.aborted) {
+            return { status: 'aborted', httpStatus: 0, reservations: [], message: '' };
+        }
 
-    let badgeText = 'Reservation Preview';
-    let badgeClass = 'badge badge-success';
-    let subNoteText = 'Client-side demonstration — not booked with restaurant';
-    let displayName = typeof preview.restaurantName === 'string' && preview.restaurantName.trim()
-        ? preview.restaurantName.trim()
-        : rawId;
-    let displayCategory = typeof preview.category === 'string' && preview.category.trim()
-        ? preview.category.trim()
+        if (response.status === 200 && body && body.status === 'success' && Array.isArray(body.data)) {
+            return {
+                status: 'ok',
+                httpStatus: 200,
+                reservations: body.data,
+                message: body.message || '',
+            };
+        }
+        if (response.status === 429) {
+            return {
+                status: 'rate-limited',
+                httpStatus: 429,
+                reservations: [],
+                message: (body && body.message) || 'Too many lookup requests. Please wait before refreshing.',
+            };
+        }
+        return {
+            status: 'server-error',
+            httpStatus: response.status,
+            reservations: [],
+            message: (body && body.message) || 'Unable to synchronize reservations right now.',
+        };
+    } catch (err) {
+        if (err && err.name === 'AbortError') {
+            return { status: 'aborted', httpStatus: 0, reservations: [], message: '' };
+        }
+        return {
+            status: 'network-error',
+            httpStatus: 0,
+            reservations: [],
+            message: 'Unable to reach the reservation service. Saved booking credentials are preserved.',
+        };
+    }
+}
+
+function buildDashboardUpcomingCardElement(reservation, accessToken, isOfflineFallback = false, fallbackLabel = '') {
+    const pres = getReservationStatusPresentation(reservation.status);
+    const restObj = (reservation.restaurant && typeof reservation.restaurant === 'object') ? reservation.restaurant : null;
+    const restSlug = (restObj && (restObj.slug || restObj.id)) || reservation.restaurant_id || '';
+    const catalogRest = restSlug ? getRestaurantById(restSlug) : null;
+    const displayName = (restObj && restObj.name) || (catalogRest && catalogRest.name) || reservation.restaurant_name || restSlug || 'Restaurant';
+    const catParts = [];
+    if (restObj && restObj.category) catParts.push(restObj.category);
+    else if (catalogRest && catalogRest.category) catParts.push(catalogRest.category);
+    if (restObj && restObj.cuisine) catParts.push(restObj.cuisine);
+    else if (catalogRest && catalogRest.cuisine) catParts.push(catalogRest.cuisine);
+    const displayCategory = catParts.filter(Boolean).join(' · ') || reservation.category || '—';
+
+    const cleanDate = typeof reservation.date === 'string' ? reservation.date.trim() : '';
+    const cleanTime = typeof reservation.time === 'string' ? reservation.time.trim() : '';
+    const cleanGuests = typeof reservation.guests === 'string' || typeof reservation.guests === 'number'
+        ? String(reservation.guests).trim()
         : '';
-    let canonicalId = rawId;
-    let showTicketAction = false;
+    const formattedDate = isValidReservationDateString(cleanDate) ? formatReservationDateDisplay(cleanDate) : (cleanDate || '—');
+    const guestsLabel = cleanGuests ? (cleanGuests === '1' ? '1 Guest' : `${cleanGuests} Guests`) : '—';
 
-    if (rest) {
-        canonicalId = rest.id;
-        displayName = rest.name;
-        displayCategory = [rest.category, rest.cuisine].filter(Boolean).join(' · ');
-        if (!hasReservationCapability(rest)) {
-            badgeText = 'Preview (Reservations Paused)';
-            badgeClass = 'badge badge-neutral';
-            subNoteText = 'Online reservations are currently unavailable for this restaurant';
-            showTicketAction = false;
-        } else if (!hasValidPreviewBooking) {
-            badgeText = 'Incomplete Preview';
-            badgeClass = 'badge badge-neutral';
-            subNoteText = 'Saved booking details are incomplete or invalid — cancel or submit a new reservation';
-            showTicketAction = false;
-        } else {
-            showTicketAction = true;
-        }
-    } else if (catalogStatus === 'initial' || catalogStatus === 'loading') {
-        badgeText = 'Verifying Preview…';
-        badgeClass = 'badge badge-neutral';
-        subNoteText = 'Loading restaurant catalog…';
-    } else if (catalogStatus === 'error' || catalogSource !== 'laravel' || singleOutcomeStatus === 'error') {
-        badgeText = 'Catalog Unavailable';
-        badgeClass = 'badge badge-neutral';
-        subNoteText = singleOutcomeStatus === 'error'
-            ? 'Live catalog lookup failed — saved session preview preserved'
-            : 'Live catalog unavailable offline — saved session preview preserved';
-    } else {
-        badgeText = 'Restaurant Unavailable';
-        badgeClass = 'badge badge-neutral';
-        subNoteText = 'This restaurant is no longer present in the active catalog';
-    }
-
-    const formattedDate = isValidReservationDateString(rawPreviewDate)
-        ? formatReservationDateDisplay(rawPreviewDate)
-        : (rawPreviewDate ? `${rawPreviewDate} (invalid)` : '—');
-    const timeText = isValidReservationTimeString(rawPreviewTime)
-        ? rawPreviewTime
-        : (rawPreviewTime ? `${rawPreviewTime} (invalid)` : '—');
-    const guestsLabel = isValidReservationGuestCount(rawPreviewGuests)
-        ? (rawPreviewGuests === '1' ? '1 Guest' : `${rawPreviewGuests} Guests`)
-        : (rawPreviewGuests ? `${rawPreviewGuests} (invalid)` : '—');
-
-    let previewCard = section.querySelector('[data-detail="upcoming-card"]');
-    if (!previewCard) {
-        previewCard = document.createElement('article');
-        previewCard.className = 'card upcoming-reservation-card p-6 bg-white rounded-2xl border border-dark/15 shadow-sm flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4';
-        previewCard.setAttribute('data-detail', 'upcoming-card');
-        section.insertBefore(previewCard, upcomingEmpty);
-    }
-
-    previewCard.setAttribute('data-restaurant-id', canonicalId);
-    previewCard.setAttribute('aria-label', 'Upcoming reservation at ' + displayName);
-    previewCard.innerHTML = '';
+    const card = document.createElement('article');
+    card.className = 'card upcoming-reservation-card p-6 bg-white rounded-2xl border border-dark/15 shadow-sm flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4';
+    card.setAttribute('data-detail', 'upcoming-card');
+    card.setAttribute('data-booking-code', reservation.booking_code || '');
+    if (restSlug) card.setAttribute('data-restaurant-id', restSlug);
+    card.setAttribute('aria-label', 'Upcoming reservation at ' + displayName);
+    card._reservationRecord = reservation;
 
     const leftCol = document.createElement('div');
     const badgeWrap = document.createElement('div');
     badgeWrap.className = 'inline-flex items-center gap-2 mb-2 flex-wrap';
 
     const badgeSpan = document.createElement('span');
-    badgeSpan.className = badgeClass;
-    badgeSpan.textContent = badgeText;
+    badgeSpan.className = isOfflineFallback ? 'badge badge-neutral' : pres.dashboardBadgeClass;
+    badgeSpan.setAttribute('data-detail', 'upcoming-status-badge');
+    badgeSpan.textContent = isOfflineFallback ? (fallbackLabel || 'Service Unavailable') : pres.dashboardBadgeLabel;
 
-    const noteSpan = document.createElement('span');
-    noteSpan.className = 'text-xs text-dark/55';
-    noteSpan.textContent = subNoteText;
+    const codeSpan = document.createElement('span');
+    codeSpan.className = 'text-xs font-semibold text-dark/65 tracking-wide';
+    codeSpan.setAttribute('data-detail', 'upcoming-booking-code');
+    codeSpan.textContent = reservation.booking_code || '';
 
     badgeWrap.appendChild(badgeSpan);
-    badgeWrap.appendChild(noteSpan);
+    if (reservation.booking_code) {
+        badgeWrap.appendChild(codeSpan);
+    }
+    if (isOfflineFallback) {
+        const noteSpan = document.createElement('span');
+        noteSpan.className = 'text-xs text-dark/55';
+        noteSpan.textContent = 'Live reservation service unreachable — saved booking credentials preserved';
+        badgeWrap.appendChild(noteSpan);
+    }
 
     const titleEl = document.createElement('h3');
     titleEl.className = 'text-lead text-xl font-bold text-dark mb-1';
@@ -7142,11 +8227,11 @@ async function reconcileDashboardReservationPreview() {
     const catEl = document.createElement('p');
     catEl.className = 'text-small text-muted text-sm text-dark/65 mb-2';
     catEl.setAttribute('data-detail', 'upcoming-category');
-    catEl.textContent = displayCategory || '—';
+    catEl.textContent = displayCategory;
 
     const metaEl = document.createElement('p');
     metaEl.className = 'text-sm font-medium text-dark';
-    metaEl.textContent = `${formattedDate} \u2022 ${timeText} \u2022 ${guestsLabel}`;
+    metaEl.textContent = `${formattedDate} \u2022 ${cleanTime || '—'} \u2022 ${guestsLabel}`;
 
     leftCol.appendChild(badgeWrap);
     leftCol.appendChild(titleEl);
@@ -7156,15 +8241,11 @@ async function reconcileDashboardReservationPreview() {
     const actionsCol = document.createElement('div');
     actionsCol.className = 'flex flex-wrap gap-2.5 w-full sm:w-auto';
 
-    if (showTicketAction) {
-        const cleanPreviewName = typeof preview.name === 'string' ? preview.name.trim().slice(0, 100) : '';
+    if (reservation.booking_code) {
         const ticketParams = new URLSearchParams({
-            id: canonicalId,
-            date: rawPreviewDate,
-            time: rawPreviewTime,
-            guests: rawPreviewGuests,
-            name: cleanPreviewName,
+            code: reservation.booking_code,
         });
+        if (restSlug) ticketParams.set('id', restSlug);
         if (getDetailAndExploreExtension() === '.php') {
             ticketParams.set('runtime', 'php');
         }
@@ -7175,27 +8256,314 @@ async function reconcileDashboardReservationPreview() {
         actionsCol.appendChild(ticketLink);
     }
 
-    const cancelBtn = document.createElement('button');
-    cancelBtn.type = 'button';
-    cancelBtn.className = 'btn btn-outline py-2.5 px-5 text-xs';
-    cancelBtn.setAttribute('data-action', 'cancel-preview-reservation');
-    cancelBtn.textContent = 'Cancel Preview';
-    cancelBtn.addEventListener('click', () => {
-        try {
-            if (typeof window !== 'undefined' && window.sessionStorage) {
-                window.sessionStorage.removeItem(RESERVATION_PREVIEW_STORAGE_KEY);
+    if (!isOfflineFallback && pres.canGuestCancel && isValidReservationAccessToken(accessToken)) {
+        const cancelBtn = document.createElement('button');
+        cancelBtn.type = 'button';
+        cancelBtn.className = 'btn btn-outline py-2.5 px-5 text-xs';
+        cancelBtn.setAttribute('data-action', 'cancel-reservation');
+        cancelBtn.setAttribute('data-booking-code', reservation.booking_code);
+        cancelBtn.textContent = 'Cancel Reservation';
+        cancelBtn.addEventListener('click', async () => {
+            if (cancelBtn.disabled) return;
+            ++dashboardLookupSeq;
+            if (dashboardAbortRef.controller && typeof dashboardAbortRef.controller.abort === 'function') {
+                dashboardAbortRef.controller.abort();
             }
-        } catch (_) {}
-        previewCard.remove();
+            cancelBtn.disabled = true;
+            cancelBtn.setAttribute('aria-disabled', 'true');
+            cancelBtn.textContent = 'Cancelling…';
+            showDashboardReservationFeedback('', 'info');
+
+            const outcome = await cancelReservationViaApi(reservation.booking_code, accessToken);
+            if (outcome.status === 'cancelled') {
+                showDashboardReservationFeedback(outcome.message || 'Reservation cancelled successfully.', 'success');
+                await reconcileDashboardReservationPreview();
+            } else if (outcome.status === 'rejected-transition') {
+                showDashboardReservationFeedback(outcome.message, 'error');
+                await reconcileDashboardReservationPreview();
+            } else {
+                cancelBtn.disabled = false;
+                cancelBtn.removeAttribute('aria-disabled');
+                cancelBtn.textContent = 'Cancel Reservation';
+                showDashboardReservationFeedback(outcome.message, 'error');
+            }
+        });
+        actionsCol.appendChild(cancelBtn);
+    }
+
+    card.appendChild(leftCol);
+    card.appendChild(actionsCol);
+    return card;
+}
+
+function buildDashboardHistoryItemElement(reservation) {
+    const pres = getReservationStatusPresentation(reservation.status);
+    const restObj = (reservation.restaurant && typeof reservation.restaurant === 'object') ? reservation.restaurant : null;
+    const restSlug = (restObj && (restObj.slug || restObj.id)) || reservation.restaurant_id || '';
+    const catalogRest = restSlug ? getRestaurantById(restSlug) : null;
+    const displayName = (restObj && restObj.name) || (catalogRest && catalogRest.name) || reservation.restaurant_name || restSlug || 'Restaurant';
+    const catParts = [];
+    if (restObj && restObj.category) catParts.push(restObj.category);
+    else if (catalogRest && catalogRest.category) catParts.push(catalogRest.category);
+    if (restObj && restObj.cuisine) catParts.push(restObj.cuisine);
+    else if (catalogRest && catalogRest.cuisine) catParts.push(catalogRest.cuisine);
+    const displayCategory = catParts.filter(Boolean).join(' · ') || reservation.category || '—';
+
+    const cleanDate = typeof reservation.date === 'string' ? reservation.date.trim() : '';
+    const cleanTime = typeof reservation.time === 'string' ? reservation.time.trim() : '';
+    const cleanGuests = typeof reservation.guests === 'string' || typeof reservation.guests === 'number'
+        ? String(reservation.guests).trim()
+        : '';
+    const formattedDate = isValidReservationDateString(cleanDate) ? formatReservationDateDisplay(cleanDate) : (cleanDate || '—');
+    const guestsLabel = cleanGuests ? (cleanGuests === '1' ? '1 Guest' : `${cleanGuests} Guests`) : '—';
+
+    const li = document.createElement('li');
+    li.className = 'history-item card p-5 bg-white rounded-2xl border border-dark/15 shadow-sm flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4';
+    li.setAttribute('data-booking-code', reservation.booking_code || '');
+    if (restSlug) li.setAttribute('data-restaurant-id', restSlug);
+    li._reservationRecord = reservation;
+
+    const leftCol = document.createElement('div');
+    const badgeWrap = document.createElement('div');
+    badgeWrap.className = 'inline-flex items-center gap-2 mb-1.5 flex-wrap';
+
+    const badgeSpan = document.createElement('span');
+    badgeSpan.className = pres.dashboardBadgeClass;
+    badgeSpan.setAttribute('data-detail', 'history-status-badge');
+    badgeSpan.textContent = pres.dashboardBadgeLabel;
+
+    const codeSpan = document.createElement('span');
+    codeSpan.className = 'text-xs font-semibold text-dark/65 tracking-wide';
+    codeSpan.textContent = reservation.booking_code || '';
+
+    badgeWrap.appendChild(badgeSpan);
+    if (reservation.booking_code) badgeWrap.appendChild(codeSpan);
+
+    const titleEl = document.createElement('h3');
+    titleEl.className = 'text-base font-bold text-dark mb-0.5';
+    titleEl.setAttribute('data-detail', 'history-name');
+    titleEl.textContent = displayName;
+
+    const catEl = document.createElement('p');
+    catEl.className = 'text-xs text-dark/65 mb-1.5';
+    catEl.setAttribute('data-detail', 'history-category');
+    catEl.textContent = displayCategory;
+
+    const metaEl = document.createElement('p');
+    metaEl.className = 'text-xs font-medium text-dark/80';
+    metaEl.textContent = `${formattedDate} \u2022 ${cleanTime || '—'} \u2022 ${guestsLabel}`;
+
+    leftCol.appendChild(badgeWrap);
+    leftCol.appendChild(titleEl);
+    leftCol.appendChild(catEl);
+    leftCol.appendChild(metaEl);
+
+    const actionsCol = document.createElement('div');
+    actionsCol.className = 'flex flex-wrap gap-2 w-full sm:w-auto';
+
+    if (reservation.booking_code) {
+        const ticketParams = new URLSearchParams({
+            code: reservation.booking_code,
+        });
+        if (restSlug) ticketParams.set('id', restSlug);
+        if (getDetailAndExploreExtension() === '.php') {
+            ticketParams.set('runtime', 'php');
+        }
+        const ticketLink = document.createElement('a');
+        ticketLink.setAttribute('href', `reservation-ticket.html?${ticketParams.toString()}`);
+        ticketLink.className = 'btn btn-outline py-2 px-4 text-xs';
+        ticketLink.textContent = 'View Ticket';
+        actionsCol.appendChild(ticketLink);
+    }
+
+    li.appendChild(leftCol);
+    li.appendChild(actionsCol);
+    return li;
+}
+
+function buildReservationWalletSignature(walletEntries) {
+    if (!Array.isArray(walletEntries) || walletEntries.length === 0) return '';
+    return walletEntries
+        .map(e => (e && e.booking_code && e.access_token ? `${e.booking_code}:${e.access_token}` : ''))
+        .filter(Boolean)
+        .join('|');
+}
+
+function syncDashboardReservationCardsWithCatalog(upcomingSection, historyList) {
+    if (upcomingSection) {
+        const upcomingCards = upcomingSection.querySelectorAll('[data-detail="upcoming-card"][data-restaurant-id]');
+        upcomingCards.forEach(card => {
+            const id = card.getAttribute('data-restaurant-id');
+            const catalogRest = id ? getRestaurantById(id) : null;
+            if (!catalogRest) return;
+            const rec = card._reservationRecord || null;
+            const restObj = (rec && rec.restaurant && typeof rec.restaurant === 'object') ? rec.restaurant : null;
+            const displayName = (restObj && restObj.name) || catalogRest.name || (rec && rec.restaurant_name) || id || 'Restaurant';
+            const catParts = [];
+            if (restObj && restObj.category) catParts.push(restObj.category);
+            else if (catalogRest.category) catParts.push(catalogRest.category);
+            if (restObj && restObj.cuisine) catParts.push(restObj.cuisine);
+            else if (catalogRest.cuisine) catParts.push(catalogRest.cuisine);
+            const displayCategory = catParts.filter(Boolean).join(' · ') || (rec && rec.category) || '—';
+
+            card.setAttribute('aria-label', 'Upcoming reservation at ' + displayName);
+            const nameEl = card.querySelector('[data-detail="upcoming-name"]');
+            const catEl = card.querySelector('[data-detail="upcoming-category"]');
+            if (nameEl) nameEl.textContent = displayName;
+            if (catEl) catEl.textContent = displayCategory;
+        });
+    }
+    if (historyList) {
+        const historyItems = historyList.querySelectorAll('.history-item[data-restaurant-id]');
+        historyItems.forEach(item => {
+            const id = item.getAttribute('data-restaurant-id');
+            const catalogRest = id ? getRestaurantById(id) : null;
+            if (!catalogRest) return;
+            const rec = item._reservationRecord || null;
+            const restObj = (rec && rec.restaurant && typeof rec.restaurant === 'object') ? rec.restaurant : null;
+            const displayName = (restObj && restObj.name) || catalogRest.name || (rec && rec.restaurant_name) || id || 'Restaurant';
+            const catParts = [];
+            if (restObj && restObj.category) catParts.push(restObj.category);
+            else if (catalogRest.category) catParts.push(catalogRest.category);
+            if (restObj && restObj.cuisine) catParts.push(restObj.cuisine);
+            else if (catalogRest.cuisine) catParts.push(catalogRest.cuisine);
+            const displayCategory = catParts.filter(Boolean).join(' · ') || (rec && rec.category) || '—';
+
+            const nameEl = item.querySelector('[data-detail="history-name"]');
+            const catEl = item.querySelector('[data-detail="history-category"]');
+            if (nameEl) nameEl.textContent = displayName;
+            if (catEl) catEl.textContent = displayCategory;
+        });
+    }
+}
+
+async function reconcileDashboardReservationPreview(options = {}) {
+    const catalogHydrationOnly = Boolean(options && options.catalogHydrationOnly);
+    const dashboardHeader = $('.dashboard-header');
+    if (!dashboardHeader) return null;
+
+    const upcomingEmpty = document.querySelector('[data-detail="upcoming-empty"]');
+    const historyList = document.querySelector('[data-detail="history-list"]');
+    if (!upcomingEmpty) {
         updateUpcomingReservationState();
+        updateReservationHistoryState();
+        return null;
+    }
+
+    const upcomingSection = upcomingEmpty.closest('.dashboard-section');
+    if (!upcomingSection) return null;
+
+    const walletEntries = loadReservationWallet();
+    const currentWalletSignature = buildReservationWalletSignature(walletEntries);
+
+    if (catalogHydrationOnly && dashboardInitialReconciled && currentWalletSignature === lastDashboardWalletSignature) {
+        if (activeDashboardLookupPromise) {
+            await activeDashboardLookupPromise;
+        }
+        syncDashboardReservationCardsWithCatalog(upcomingSection, historyList);
+        return lastDashboardVerifiedReservations;
+    }
+
+    dashboardInitialReconciled = true;
+    lastDashboardWalletSignature = currentWalletSignature;
+
+    if (walletEntries.length === 0) {
+        ++dashboardLookupSeq;
+        if (dashboardAbortRef.controller && typeof dashboardAbortRef.controller.abort === 'function') {
+            dashboardAbortRef.controller.abort();
+        }
+        lastDashboardVerifiedReservations = null;
+        upcomingSection.querySelectorAll('[data-detail="upcoming-card"]').forEach(n => n.remove());
+        if (historyList) historyList.innerHTML = '';
+        updateUpcomingReservationState();
+        updateReservationHistoryState();
+        return null;
+    }
+
+    const requestSeq = ++dashboardLookupSeq;
+    if (dashboardAbortRef.controller && typeof dashboardAbortRef.controller.abort === 'function') {
+        dashboardAbortRef.controller.abort();
+    }
+    dashboardAbortRef.controller = typeof AbortController === 'function' ? new AbortController() : null;
+    const signal = dashboardAbortRef.controller ? dashboardAbortRef.controller.signal : null;
+
+    const tokenByCode = new Map();
+    walletEntries.forEach(entry => {
+        tokenByCode.set(entry.booking_code, entry.access_token);
     });
-    actionsCol.appendChild(cancelBtn);
 
-    previewCard.appendChild(leftCol);
-    previewCard.appendChild(actionsCol);
+    const lookupPromise = (async () => {
+        const outcome = await lookupReservationsBatchFromApi(walletEntries, signal);
 
-    updateUpcomingReservationState();
-    return rest;
+        if (outcome.status === 'aborted' || requestSeq !== dashboardLookupSeq) {
+            return null;
+        }
+
+        upcomingSection.querySelectorAll('[data-detail="upcoming-card"]').forEach(n => n.remove());
+        if (historyList) historyList.innerHTML = '';
+
+        if (outcome.status === 'ok') {
+            const verified = Array.isArray(outcome.reservations) ? outcome.reservations : [];
+            const upcomingRecords = [];
+            const historyRecords = [];
+
+            verified.forEach(rec => {
+                if (!rec || typeof rec !== 'object' || !rec.booking_code) return;
+                const code = String(rec.booking_code).trim().toUpperCase();
+                const token = tokenByCode.get(code) || null;
+                if (token) {
+                    upsertReservationWalletEntry(rec, token);
+                }
+                const pres = getReservationStatusPresentation(rec.status);
+                if (pres.isUpcomingActive) {
+                    upcomingRecords.push({ record: rec, token });
+                } else {
+                    historyRecords.push({ record: rec, token });
+                }
+            });
+
+            lastDashboardWalletSignature = buildReservationWalletSignature(loadReservationWallet());
+            lastDashboardVerifiedReservations = verified;
+
+            upcomingRecords.forEach(({ record, token }) => {
+                const cardEl = buildDashboardUpcomingCardElement(record, token, false);
+                upcomingSection.insertBefore(cardEl, upcomingEmpty);
+            });
+
+            if (historyList && historyRecords.length > 0) {
+                const frag = document.createDocumentFragment();
+                historyRecords.forEach(({ record }) => {
+                    frag.appendChild(buildDashboardHistoryItemElement(record));
+                });
+                historyList.appendChild(frag);
+            }
+
+            updateUpcomingReservationState();
+            updateReservationHistoryState();
+            return verified;
+        }
+
+        // Resilient fallback when lookup is rate-limited or offline: preserve wallet and show cached entries safely
+        lastDashboardVerifiedReservations = null;
+        const fallbackBadge = outcome.status === 'rate-limited' ? 'Rate Limited' : 'Service Unavailable';
+        walletEntries.forEach(entry => {
+            const cardEl = buildDashboardUpcomingCardElement(entry, entry.access_token, true, fallbackBadge);
+            upcomingSection.insertBefore(cardEl, upcomingEmpty);
+        });
+
+        updateUpcomingReservationState();
+        updateReservationHistoryState();
+        return null;
+    })();
+
+    activeDashboardLookupPromise = lookupPromise;
+    try {
+        return await lookupPromise;
+    } finally {
+        if (activeDashboardLookupPromise === lookupPromise) {
+            activeDashboardLookupPromise = null;
+        }
+    }
 }
 
 // ==========================================
@@ -9323,14 +10691,14 @@ function initBiteMap() {
                 await reconcileReservationAfterHydration();
             }
             if (typeof reconcileTicketAfterHydration === 'function') {
-                await reconcileTicketAfterHydration();
+                await reconcileTicketAfterHydration({ catalogHydrationOnly: true });
             }
             if (typeof document !== 'undefined') {
                 refreshAllFavoriteButtons();
                 renderDashboardFavoritesGrid();
             }
             if (typeof reconcileDashboardReservationPreview === 'function') {
-                await reconcileDashboardReservationPreview();
+                await reconcileDashboardReservationPreview({ catalogHydrationOnly: true });
             }
         });
     }

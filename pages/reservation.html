@@ -61,9 +61,9 @@
         <!-- Form Panel -->
         <div class="reservation-form-panel">
 
-          <!-- Demonstration Notice Banner -->
-          <aside class="auth-status-banner mb-6" role="status" aria-label="Reservation preview notice">
-            <strong class="font-semibold text-dark">Interactive Reservation Preview:</strong> Complete the steps below to test real-time summary synchronization, form validation, and local preview ticket generation. Server-side booking persistence is scheduled for the post-UTS database module.
+          <!-- Reservation Notice Banner -->
+          <aside class="auth-status-banner mb-6" role="status" aria-label="Reservation submission notice" data-detail="reservation-notice-banner">
+            <strong class="font-semibold text-dark">Online Table Reservation:</strong> Submit your booking details below to request a table. Confirmed submissions generate a booking code and store a private access token in your browser so you can view or cancel your pending request anytime.
           </aside>
           
           <!-- Visual Stepper -->
@@ -78,7 +78,7 @@
               <span class="step-number">3</span> TABLE
             </div>
             <div class="step-item shrink-0">
-              <span class="step-number">4</span> PREVIEW
+              <span class="step-number">4</span> CONFIRM
             </div>
           </div>
 
@@ -153,8 +153,10 @@
               ></textarea>
             </div>
 
-            <p class="text-small text-muted text-sm text-dark/65 text-center mt-4">This client-side preview saves booking details locally in your browser to generate a demo preview ticket. No booking is sent to the restaurant.</p>
-            <button type="submit" class="btn btn-primary inline-flex items-center justify-center gap-2 py-3 px-6 border-2 border-terracotta rounded-full text-sm font-semibold text-white bg-terracotta hover:bg-[#B25132] hover:border-[#B25132] focus-visible:bg-[#B25132] focus-visible:border-[#B25132] transition-colors duration-250 whitespace-nowrap cursor-pointer w-full mt-4">Generate Reservation Preview</button>
+            <div class="reservation-form-feedback auth-status-banner" data-detail="reservation-form-feedback" role="alert" aria-live="polite" style="display: none;"></div>
+
+            <p class="text-small text-muted text-sm text-dark/65 text-center mt-4" data-detail="reservation-submit-helper">Your reservation request will be saved with pending status while awaiting restaurant confirmation. A private access token will be stored in this browser.</p>
+            <button type="submit" class="btn btn-primary inline-flex items-center justify-center gap-2 py-3 px-6 border-2 border-terracotta rounded-full text-sm font-semibold text-white bg-terracotta hover:bg-[#B25132] hover:border-[#B25132] focus-visible:bg-[#B25132] focus-visible:border-[#B25132] transition-colors duration-250 whitespace-nowrap cursor-pointer w-full mt-4">Submit Reservation Request</button>
           </form>
         </div>
 
