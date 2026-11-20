@@ -79,6 +79,11 @@ class Restaurant extends Model
         return $this->hasMany(Reservation::class, 'restaurant_id');
     }
 
+    public function staffUsers(): HasMany
+    {
+        return $this->hasMany(User::class, 'restaurant_id');
+    }
+
     public function resolveRouteBinding($value, $field = null): ?self
     {
         if ($field !== null) {
@@ -123,7 +128,7 @@ class Restaurant extends Model
      * @param  array<string, mixed>  $params
      * @return Collection<int, self>
      */
-    public static function filterForDiscovery(array $params = []): Collection
+    public static function filterForDiscovery(array $params = [], ?int $scopedRestaurantId = null): Collection
     {
         $query = trim((string) ($params['q'] ?? ''));
         $category = trim((string) ($params['category'] ?? ''));
@@ -133,7 +138,12 @@ class Restaurant extends Model
         $openNow = filter_var($params['open_now'] ?? false, FILTER_VALIDATE_BOOLEAN);
         $sort = trim((string) ($params['sort'] ?? 'Recommended')) ?: 'Recommended';
 
-        $filtered = self::orderedForAtlas()->get()->filter(
+        $baseQuery = self::orderedForAtlas();
+        if ($scopedRestaurantId !== null) {
+            $baseQuery->where('id', $scopedRestaurantId);
+        }
+
+        $filtered = $baseQuery->get()->filter(
             fn (self $restaurant): bool => $restaurant->matchesDiscoveryFilters(
                 $query,
                 $category,

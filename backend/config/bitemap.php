@@ -1,0 +1,22 @@
+<?php
+
+return [
+    /*
+    |--------------------------------------------------------------------------
+    | Local / Testing Demo Account Passwords
+    |--------------------------------------------------------------------------
+    |
+    | Values default to null and are ONLY read in local or testing environments
+    | by UserSeeder. Privileged accounts are never auto-seeded in production.
+    |
+    */
+    'demo_accounts' => [
+        'admin_email' => env('BITEMAP_DEMO_ADMIN_EMAIL', 'admin@bitemap.local'),
+        'admin_password' => env('BITEMAP_DEMO_ADMIN_PASSWORD'),
+        'staff_email' => env('BITEMAP_DEMO_STAFF_EMAIL', 'staff.okiru@bitemap.local'),
+        'staff_password' => env('BITEMAP_DEMO_STAFF_PASSWORD'),
+        'staff_restaurant_slug' => env('BITEMAP_DEMO_STAFF_RESTAURANT', 'okiru-ramen'),
+        'customer_email' => env('BITEMAP_DEMO_CUSTOMER_EMAIL', 'customer@bitemap.local'),
+        'customer_password' => env('BITEMAP_DEMO_CUSTOMER_PASSWORD'),
+    ],
+];

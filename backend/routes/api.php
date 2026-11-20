@@ -1,17 +1,65 @@
 <?php
 
+use App\Http\Controllers\Api\AuthController;
 use App\Http\Controllers\Api\ReservationController;
 use App\Http\Controllers\Api\RestaurantController;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Route;
 
-Route::apiResource('restaurants', RestaurantController::class)
-    ->names('api.restaurants')
+// Cookie + CSRF-protected authentication endpoints
+Route::prefix('auth')->middleware('api.stateful')->group(function (): void {
+    Route::get('csrf', [AuthController::class, 'csrf'])
+        ->name('api.auth.csrf');
+
+    Route::post('register', [AuthController::class, 'register'])
+        ->middleware('throttle:auth-register')
+        ->name('api.auth.register');
+
+    Route::post('login', [AuthController::class, 'login'])
+        ->middleware('throttle:auth-login')
+        ->name('api.auth.login');
+
+    Route::middleware('auth:web')->group(function (): void {
+        Route::post('logout', [AuthController::class, 'logout'])
+            ->name('api.auth.logout');
+        Route::get('me', [AuthController::class, 'me'])
+            ->name('api.auth.me');
+    });
+});
+
+// Public stateless restaurant discovery & catalog reads
+Route::get('restaurants', [RestaurantController::class, 'index'])
+    ->name('api.restaurants.index');
+
+Route::get('restaurants/{restaurant}', [RestaurantController::class, 'show'])
+    ->name('api.restaurants.show')
     ->missing(
         static fn (Request $request) => RestaurantController::notFoundResponse(
             (string) $request->route('restaurant', '')
         )
     );
+
+// Protected restaurant administrative mutations (session + CSRF + auth + policy)
+Route::middleware(['api.stateful', 'auth:web'])->group(function (): void {
+    Route::post('restaurants', [RestaurantController::class, 'store'])
+        ->name('api.restaurants.store');
+
+    Route::match(['put', 'patch'], 'restaurants/{restaurant}', [RestaurantController::class, 'update'])
+        ->name('api.restaurants.update')
+        ->missing(
+            static fn (Request $request) => RestaurantController::notFoundResponse(
+                (string) $request->route('restaurant', '')
+            )
+        );
+
+    Route::delete('restaurants/{restaurant}', [RestaurantController::class, 'destroy'])
+        ->name('api.restaurants.destroy')
+        ->missing(
+            static fn (Request $request) => RestaurantController::notFoundResponse(
+                (string) $request->route('restaurant', '')
+            )
+        );
+});
 
 // M3.3C5 Stateless guest-first reservation endpoints (access-token & idempotency protected)
 Route::post('reservations', [ReservationController::class, 'store'])

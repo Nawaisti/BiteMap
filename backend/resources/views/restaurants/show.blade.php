@@ -19,15 +19,19 @@
         </p>
     </div>
     <div style="display: flex; gap: 8px;">
-        <a href="{{ route('restaurants.edit', $restaurant) }}" class="btn btn-primary">Edit</a>
+        @can('update', $restaurant)
+            <a href="{{ route('restaurants.edit', $restaurant) }}" class="btn btn-primary">Edit</a>
+        @endcan
         <a href="{{ route('restaurants.index') }}" class="btn btn-secondary">Back</a>
-        <form method="POST"
-              action="{{ route('restaurants.destroy', $restaurant) }}"
-              onsubmit="return confirm({{ \Illuminate\Support\Js::from('Delete ' . $restaurant->name . ' permanently?') }});">
-            @csrf
-            @method('DELETE')
-            <button type="submit" class="btn btn-danger">Delete</button>
-        </form>
+        @can('delete', $restaurant)
+            <form method="POST"
+                  action="{{ route('restaurants.destroy', $restaurant) }}"
+                  onsubmit="return confirm({{ \Illuminate\Support\Js::from('Delete ' . $restaurant->name . ' permanently?') }});">
+                @csrf
+                @method('DELETE')
+                <button type="submit" class="btn btn-danger">Delete</button>
+            </form>
+        @endcan
     </div>
 </div>
 

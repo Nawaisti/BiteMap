@@ -3495,6 +3495,16 @@ if (typeof window !== 'undefined') {
         fetchReservationByCodeFromApi,
         cancelReservationViaApi,
         lookupReservationsBatchFromApi,
+        // M4.1: Laravel Session Authentication & Authorization
+        resolveAuthApiUrl,
+        fetchAuthCsrfToken,
+        fetchCurrentAuthUser,
+        loginViaApi,
+        registerViaApi,
+        logoutViaApi,
+        initAuth,
+        reconcileDashboardAuthState,
+        getActiveAuthenticatedUser: () => activeAuthenticatedUser,
         // Step C5: Place Details & External Detail Resolution
         parseOsmOpeningHours,
         normalizeGeoapifyPlaceDetails,
@@ -9444,79 +9454,8 @@ function initDashboard() {
         scheduleDashboardCatalogReconciliation();
     }
 
-    // 5. Wire interactive Edit Profile preview in Profile Summary card
-    const profileCard = document.querySelector('.profile-summary-card');
-    if (profileCard && !profileCard.dataset.profileBound) {
-        profileCard.dataset.profileBound = 'true';
-        const dds = profileCard.querySelectorAll('.summary-details dd');
-        const editBtn = profileCard.querySelector('button');
-
-        try {
-            const savedProfile = JSON.parse(window.sessionStorage.getItem('bitemap_preview_profile') || 'null');
-            if (savedProfile && dds.length >= 3) {
-                dds[0].textContent = savedProfile.name || 'Guest';
-                dds[1].textContent = savedProfile.email || '—';
-                dds[2].textContent = savedProfile.phone || '—';
-            }
-        } catch (_) {}
-
-        if (editBtn && dds.length >= 3) {
-            editBtn.addEventListener('click', () => {
-                let formEl = profileCard.querySelector('.profile-edit-preview-form');
-                if (formEl) {
-                    formEl.remove();
-                    editBtn.textContent = 'Edit Profile';
-                    return;
-                }
-                editBtn.textContent = 'Close Editor';
-                formEl = document.createElement('form');
-                formEl.className = 'profile-edit-preview-form mt-6 pt-6 border-t border-dark/10 flex flex-col gap-4';
-                formEl.noValidate = true;
-                const currentName = dds[0].textContent.trim() === 'Guest' ? '' : dds[0].textContent.trim();
-                const currentEmail = dds[1].textContent.trim() === '—' ? '' : dds[1].textContent.trim();
-                const currentPhone = dds[2].textContent.trim() === '—' ? '' : dds[2].textContent.trim();
-                formEl.innerHTML = `
-                    <div class="auth-status-banner">
-                        <strong class="font-semibold text-dark">Profile Preview Mode:</strong> Changes update your current session display immediately. Database profile persistence is scheduled for the post-UTS backend phase.
-                    </div>
-                    <div class="form-group flex flex-col gap-1.5">
-                        <label for="profile-preview-name" class="text-sm font-medium text-dark">Name</label>
-                        <input type="text" id="profile-preview-name" class="form-control" value="${escapeMapHtml(currentName)}" placeholder="Your display name" required />
-                    </div>
-                    <div class="form-group flex flex-col gap-1.5">
-                        <label for="profile-preview-email" class="text-sm font-medium text-dark">Email</label>
-                        <input type="email" id="profile-preview-email" class="form-control" value="${escapeMapHtml(currentEmail)}" placeholder="you@example.com" />
-                    </div>
-                    <div class="form-group flex flex-col gap-1.5">
-                        <label for="profile-preview-phone" class="text-sm font-medium text-dark">Phone</label>
-                        <input type="tel" id="profile-preview-phone" class="form-control" value="${escapeMapHtml(currentPhone)}" placeholder="+62 812..." />
-                    </div>
-                    <div class="flex gap-3">
-                        <button type="submit" class="btn btn-primary py-2.5 px-6 text-sm">Save Preview</button>
-                    </div>
-                `;
-                formEl.addEventListener('submit', (e) => {
-                    e.preventDefault();
-                    const nameVal = (formEl.querySelector('#profile-preview-name')?.value || '').trim() || 'Guest';
-                    const emailVal = (formEl.querySelector('#profile-preview-email')?.value || '').trim() || '—';
-                    const phoneVal = (formEl.querySelector('#profile-preview-phone')?.value || '').trim() || '—';
-                    dds[0].textContent = nameVal;
-                    dds[1].textContent = emailVal;
-                    dds[2].textContent = phoneVal;
-                    try {
-                        window.sessionStorage.setItem('bitemap_preview_profile', JSON.stringify({
-                            name: nameVal,
-                            email: emailVal,
-                            phone: phoneVal
-                        }));
-                    } catch (_) {}
-                    formEl.remove();
-                    editBtn.textContent = 'Edit Profile';
-                });
-                profileCard.appendChild(formEl);
-            });
-        }
-    }
+    // 5. Reconcile live Laravel authenticated identity in Profile Summary (M4.1)
+    reconcileDashboardAuthState();
 
     updateUpcomingReservationState();
     updateReservationHistoryState();
@@ -9524,8 +9463,474 @@ function initDashboard() {
 }
 
 // ==========================================
-// Authentication Forms & Demonstration Notice
+// M4.1 Authentication Client & UI Integration (Laravel Session + CSRF)
 // ==========================================
+
+const DEFAULT_LARAVEL_AUTH_API_BASE = '/backend/api/auth';
+let activeAuthCsrfToken = '';
+let activeAuthenticatedUser = null;
+let authSessionWasActive = false;
+
+function resolveAuthApiUrl(configuredBase = null) {
+    let raw = configuredBase;
+    if (raw === null || raw === undefined) {
+        if (typeof window !== 'undefined') {
+            if (window.BITEMAP_AUTH_API_BASE) {
+                raw = window.BITEMAP_AUTH_API_BASE;
+            } else if (window.BITEMAP_CONFIG && window.BITEMAP_CONFIG.authApiBase) {
+                raw = window.BITEMAP_CONFIG.authApiBase;
+            } else if (window.BITEMAP_API_BASE && typeof window.BITEMAP_API_BASE === 'string') {
+                raw = window.BITEMAP_API_BASE.replace(/\/restaurants\/?$/i, '/auth');
+            }
+        }
+    }
+    const target = String(raw || DEFAULT_LARAVEL_AUTH_API_BASE).trim().replace(/\/+$/, '');
+    if (
+        target.startsWith('http://') ||
+        target.startsWith('https://') ||
+        target.startsWith('//') ||
+        target.startsWith('/')
+    ) {
+        return target;
+    }
+    return getAssetPath(target).replace(/\/+$/, '');
+}
+
+function readXsrfCookieToken() {
+    try {
+        if (typeof document === 'undefined' || typeof document.cookie !== 'string') return '';
+        const pairs = document.cookie.split(';');
+        for (let i = 0; i < pairs.length; i++) {
+            const part = pairs[i].trim();
+            if (part.startsWith('XSRF-TOKEN=')) {
+                return decodeURIComponent(part.slice('XSRF-TOKEN='.length));
+            }
+        }
+    } catch (_) {}
+    return '';
+}
+
+async function fetchAuthCsrfToken(forceRefresh = false) {
+    if (!forceRefresh && activeAuthCsrfToken) {
+        return activeAuthCsrfToken;
+    }
+    if (typeof fetch !== 'function') {
+        return '';
+    }
+
+    try {
+        const response = await fetch(`${resolveAuthApiUrl()}/csrf`, {
+            method: 'GET',
+            credentials: 'same-origin',
+            headers: {
+                Accept: 'application/json',
+            },
+        });
+        if (!response) return '';
+        let body = null;
+        try {
+            body = await response.json();
+        } catch (_) {
+            body = null;
+        }
+        if (body && typeof body.csrf_token === 'string' && body.csrf_token.trim()) {
+            activeAuthCsrfToken = body.csrf_token.trim();
+            return activeAuthCsrfToken;
+        }
+        const cookieToken = readXsrfCookieToken();
+        if (cookieToken) {
+            activeAuthCsrfToken = cookieToken;
+            return activeAuthCsrfToken;
+        }
+    } catch (_) {}
+
+    return activeAuthCsrfToken || readXsrfCookieToken() || '';
+}
+
+async function sendStatefulAuthPost(endpointPath, payload = {}, retryOnCsrf = true) {
+    if (typeof fetch !== 'function') {
+        return { status: 'network-error', httpStatus: 0, body: null, message: 'Network client is unavailable.' };
+    }
+
+    const csrfToken = await fetchAuthCsrfToken(!retryOnCsrf);
+    const headers = {
+        Accept: 'application/json',
+        'Content-Type': 'application/json',
+    };
+    if (csrfToken) {
+        headers['X-CSRF-TOKEN'] = csrfToken;
+    } else {
+        const xsrf = readXsrfCookieToken();
+        if (xsrf) headers['X-XSRF-TOKEN'] = xsrf;
+    }
+
+    try {
+        const response = await fetch(`${resolveAuthApiUrl()}${endpointPath}`, {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers,
+            body: JSON.stringify(payload),
+        });
+        if (!response) {
+            return { status: 'network-error', httpStatus: 0, body: null, message: 'No response from authentication service.' };
+        }
+
+        let body = null;
+        try {
+            body = await response.json();
+        } catch (_) {
+            body = null;
+        }
+
+        if (body && typeof body.csrf_token === 'string' && body.csrf_token.trim()) {
+            activeAuthCsrfToken = body.csrf_token.trim();
+        }
+
+        if (response.status === 419 && retryOnCsrf) {
+            activeAuthCsrfToken = '';
+            return sendStatefulAuthPost(endpointPath, payload, false);
+        }
+
+        return {
+            status: 'http',
+            httpStatus: response.status,
+            body,
+            message: (body && typeof body.message === 'string' && body.message.trim()) ? body.message.trim() : '',
+        };
+    } catch (_) {
+        return {
+            status: 'network-error',
+            httpStatus: 0,
+            body: null,
+            message: 'Unable to reach the authentication service. Please check your connection and try again.',
+        };
+    }
+}
+
+async function fetchCurrentAuthUser() {
+    if (typeof fetch !== 'function') {
+        return { status: 'network-error', httpStatus: 0, user: null, message: 'Network client is unavailable.' };
+    }
+
+    try {
+        const response = await fetch(`${resolveAuthApiUrl()}/me`, {
+            method: 'GET',
+            credentials: 'same-origin',
+            headers: {
+                Accept: 'application/json',
+            },
+        });
+        if (!response) {
+            return { status: 'network-error', httpStatus: 0, user: null, message: 'No response from authentication service.' };
+        }
+
+        let body = null;
+        try {
+            body = await response.json();
+        } catch (_) {
+            body = null;
+        }
+
+        if (body && typeof body.csrf_token === 'string' && body.csrf_token.trim()) {
+            activeAuthCsrfToken = body.csrf_token.trim();
+        }
+
+        if (response.status === 200 && body && body.status === 'success' && body.user) {
+            activeAuthenticatedUser = body.user;
+            authSessionWasActive = true;
+            return { status: 'authenticated', httpStatus: 200, user: body.user, message: '' };
+        }
+
+        if (response.status === 401) {
+            activeAuthenticatedUser = null;
+            return {
+                status: 'unauthenticated',
+                httpStatus: 401,
+                user: null,
+                message: (body && body.message) || 'Authentication required.',
+            };
+        }
+
+        return {
+            status: 'error',
+            httpStatus: response.status,
+            user: null,
+            message: (body && body.message) || 'Unable to verify session status.',
+        };
+    } catch (_) {
+        return {
+            status: 'network-error',
+            httpStatus: 0,
+            user: null,
+            message: 'Unable to reach the authentication service.',
+        };
+    }
+}
+
+async function loginViaApi(credentials) {
+    const cleanEmail = credentials && typeof credentials.email === 'string' ? credentials.email.trim().toLowerCase() : '';
+    const rawPassword = credentials && typeof credentials.password === 'string' ? credentials.password : '';
+    const remember = Boolean(credentials && credentials.remember);
+
+    const res = await sendStatefulAuthPost('/login', {
+        email: cleanEmail,
+        password: rawPassword,
+        remember,
+    });
+
+    if (res.status === 'http' && res.httpStatus === 200 && res.body && res.body.status === 'success' && res.body.user) {
+        activeAuthenticatedUser = res.body.user;
+        authSessionWasActive = true;
+        return { status: 'authenticated', httpStatus: 200, user: res.body.user, message: res.message || 'Signed in successfully.' };
+    }
+    if (res.status === 'http' && res.httpStatus === 422) {
+        return {
+            status: 'validation-error',
+            httpStatus: 422,
+            user: null,
+            errors: (res.body && res.body.errors) || {},
+            message: res.message || 'Please check your email and password.',
+        };
+    }
+    if (res.status === 'http' && res.httpStatus === 401) {
+        return {
+            status: 'invalid-credentials',
+            httpStatus: 401,
+            user: null,
+            message: res.message || 'Invalid email or password.',
+        };
+    }
+    if (res.status === 'http' && res.httpStatus === 429) {
+        return {
+            status: 'rate-limited',
+            httpStatus: 429,
+            user: null,
+            message: res.message || 'Too many authentication attempts. Please wait a minute and try again.',
+        };
+    }
+
+    return {
+        status: res.status === 'network-error' ? 'network-error' : 'server-error',
+        httpStatus: res.httpStatus,
+        user: null,
+        message: res.message || 'Unable to sign in right now. Please try again.',
+    };
+}
+
+async function registerViaApi(payload) {
+    const cleanName = payload && typeof payload.name === 'string' ? payload.name.trim() : '';
+    const cleanEmail = payload && typeof payload.email === 'string' ? payload.email.trim().toLowerCase() : '';
+    const rawPassword = payload && typeof payload.password === 'string' ? payload.password : '';
+    const rawConfirm = payload && typeof payload.password_confirmation === 'string' ? payload.password_confirmation : '';
+
+    const res = await sendStatefulAuthPost('/register', {
+        name: cleanName,
+        email: cleanEmail,
+        password: rawPassword,
+        password_confirmation: rawConfirm,
+    });
+
+    if (res.status === 'http' && (res.httpStatus === 201 || res.httpStatus === 200) && res.body && res.body.status === 'success' && res.body.user) {
+        activeAuthenticatedUser = res.body.user;
+        authSessionWasActive = true;
+        return { status: 'registered', httpStatus: res.httpStatus, user: res.body.user, message: res.message || 'Account created successfully.' };
+    }
+    if (res.status === 'http' && res.httpStatus === 422) {
+        return {
+            status: 'validation-error',
+            httpStatus: 422,
+            user: null,
+            errors: (res.body && res.body.errors) || {},
+            message: res.message || 'Please review the highlighted registration fields.',
+        };
+    }
+    if (res.status === 'http' && res.httpStatus === 429) {
+        return {
+            status: 'rate-limited',
+            httpStatus: 429,
+            user: null,
+            message: res.message || 'Too many registration attempts. Please wait a minute and try again.',
+        };
+    }
+
+    return {
+        status: res.status === 'network-error' ? 'network-error' : 'server-error',
+        httpStatus: res.httpStatus,
+        user: null,
+        message: res.message || 'Unable to register right now. Please try again.',
+    };
+}
+
+async function logoutViaApi() {
+    const res = await sendStatefulAuthPost('/logout', {});
+    activeAuthenticatedUser = null;
+    authSessionWasActive = false;
+
+    if (res.status === 'http' && (res.httpStatus === 200 || res.httpStatus === 401)) {
+        return {
+            status: 'logged-out',
+            httpStatus: res.httpStatus,
+            message: res.message || 'Signed out successfully.',
+        };
+    }
+
+    return {
+        status: res.status === 'network-error' ? 'network-error' : 'server-error',
+        httpStatus: res.httpStatus,
+        message: res.message || 'Unable to sign out right now. Please try again.',
+    };
+}
+
+function showDashboardAuthBanner(message, kind = 'info') {
+    const bannerEl = document.querySelector('[data-detail="dashboard-auth-banner"]');
+    if (!bannerEl) return;
+    if (!message) {
+        bannerEl.textContent = '';
+        bannerEl.style.display = 'none';
+        bannerEl.removeAttribute('data-feedback-kind');
+        return;
+    }
+    bannerEl.textContent = message;
+    bannerEl.setAttribute('data-feedback-kind', kind);
+    bannerEl.style.display = '';
+}
+
+function renderDashboardAuthIdentity(user, options = {}) {
+    const nameEl = document.querySelector('[data-detail="profile-name"]');
+    const emailEl = document.querySelector('[data-detail="profile-email"]');
+    const roleEl = document.querySelector('[data-detail="profile-role"]');
+    const restLabelEl = document.querySelector('[data-detail="profile-restaurant-label"]');
+    const restValEl = document.querySelector('[data-detail="profile-restaurant"]');
+    const signInBtn = document.querySelector('[data-detail="dashboard-signin-btn"]');
+    const registerBtn = document.querySelector('[data-detail="dashboard-register-btn"]');
+    const manageBtn = document.querySelector('[data-detail="dashboard-manage-btn"]');
+    const logoutBtn = document.querySelector('[data-detail="dashboard-logout-btn"]');
+    const navAuthLink = document.querySelector('[data-auth-nav="signin"]');
+
+    if (user && typeof user === 'object') {
+        const cleanRole = typeof user.role === 'string' ? user.role.trim().toLowerCase() : 'customer';
+        const roleLabel = (typeof user.role_label === 'string' && user.role_label.trim())
+            ? user.role_label.trim()
+            : (cleanRole.charAt(0).toUpperCase() + cleanRole.slice(1));
+
+        if (nameEl) nameEl.textContent = user.name || 'Member';
+        if (emailEl) emailEl.textContent = user.email || '—';
+        if (roleEl) roleEl.textContent = roleLabel;
+
+        if (restLabelEl && restValEl) {
+            const assignedRest = user.restaurant_name || user.restaurant_slug || '';
+            if (cleanRole === 'staff' && assignedRest) {
+                restValEl.textContent = assignedRest;
+                restLabelEl.style.display = '';
+                restValEl.style.display = '';
+            } else {
+                restValEl.textContent = '—';
+                restLabelEl.style.display = 'none';
+                restValEl.style.display = 'none';
+            }
+        }
+
+        if (signInBtn) signInBtn.style.display = 'none';
+        if (registerBtn) registerBtn.style.display = 'none';
+        if (manageBtn) {
+            if (cleanRole === 'admin' || cleanRole === 'staff') {
+                manageBtn.style.display = '';
+            } else {
+                manageBtn.style.display = 'none';
+            }
+        }
+        if (logoutBtn) {
+            logoutBtn.style.display = '';
+            logoutBtn.disabled = false;
+            logoutBtn.textContent = 'Sign Out';
+            if (!logoutBtn.dataset.logoutBound) {
+                logoutBtn.dataset.logoutBound = 'true';
+                logoutBtn.addEventListener('click', async () => {
+                    if (logoutBtn.disabled) return;
+                    logoutBtn.disabled = true;
+                    logoutBtn.textContent = 'Signing Out…';
+                    const outcome = await logoutViaApi();
+                    if (outcome.status === 'logged-out') {
+                        renderDashboardAuthIdentity(null);
+                        showDashboardAuthBanner('You have signed out. Guest reservations remain saved in this browser.', 'info');
+                    } else {
+                        logoutBtn.disabled = false;
+                        logoutBtn.textContent = 'Sign Out';
+                        showDashboardAuthBanner(outcome.message, 'error');
+                    }
+                });
+            }
+        }
+
+        if (navAuthLink) {
+            navAuthLink.textContent = 'Sign Out';
+            navAuthLink.setAttribute('href', '#profile-heading');
+            if (!navAuthLink.dataset.navLogoutBound) {
+                navAuthLink.dataset.navLogoutBound = 'true';
+                navAuthLink.addEventListener('click', async (e) => {
+                    if (!activeAuthenticatedUser) return;
+                    e.preventDefault();
+                    const outcome = await logoutViaApi();
+                    if (outcome.status === 'logged-out') {
+                        renderDashboardAuthIdentity(null);
+                        showDashboardAuthBanner('You have signed out. Guest reservations remain saved in this browser.', 'info');
+                    } else {
+                        showDashboardAuthBanner(outcome.message, 'error');
+                    }
+                });
+            }
+        }
+        return;
+    }
+
+    if (nameEl) nameEl.textContent = 'Guest';
+    if (emailEl) emailEl.textContent = '—';
+    if (roleEl) roleEl.textContent = 'Not signed in';
+    if (restLabelEl && restValEl) {
+        restValEl.textContent = '—';
+        restLabelEl.style.display = 'none';
+        restValEl.style.display = 'none';
+    }
+    if (signInBtn) signInBtn.style.display = '';
+    if (registerBtn) registerBtn.style.display = '';
+    if (manageBtn) manageBtn.style.display = 'none';
+    if (logoutBtn) logoutBtn.style.display = 'none';
+    if (navAuthLink) {
+        navAuthLink.textContent = 'Sign In';
+        navAuthLink.setAttribute('href', 'login.html');
+    }
+
+    if (options && options.expired) {
+        showDashboardAuthBanner('Your session has expired. Please sign in again. Guest reservations remain saved in this browser.', 'warning');
+    } else if (options && options.offline) {
+        showDashboardAuthBanner('Authentication service unreachable. Guest reservations and local progress remain available.', 'info');
+    }
+}
+
+async function reconcileDashboardAuthState() {
+    if (typeof document === 'undefined') return null;
+    const profileCard = document.querySelector('.profile-summary-card');
+    const authNavLink = document.querySelector('[data-auth-nav="signin"]');
+    if (!profileCard && !authNavLink) return null;
+
+    const wasSignedIn = authSessionWasActive || Boolean(activeAuthenticatedUser);
+    const outcome = await fetchCurrentAuthUser();
+
+    if (outcome.status === 'authenticated' && outcome.user) {
+        showDashboardAuthBanner('', 'info');
+        renderDashboardAuthIdentity(outcome.user);
+        return outcome.user;
+    }
+
+    if (outcome.status === 'unauthenticated') {
+        authSessionWasActive = false;
+        renderDashboardAuthIdentity(null, { expired: wasSignedIn });
+        return null;
+    }
+
+    renderDashboardAuthIdentity(null, { offline: true });
+    return null;
+}
 
 function initAuth() {
     const authCard = $('.customer-auth-card');
@@ -9534,6 +9939,58 @@ function initAuth() {
     const form = $('.auth-form', authCard);
     if (!form || form.dataset.authBound) return;
     form.dataset.authBound = 'true';
+
+    const submitBtn = form.querySelector('button[type="submit"]');
+    const isRegister = Boolean(form.querySelector('#full-name'));
+    const defaultSubmitLabel = submitBtn ? submitBtn.textContent.trim() : (isRegister ? 'Create Account' : 'Log In');
+
+    function setAuthSubmitLock(locked) {
+        if (locked) {
+            form.dataset.authSubmitting = 'true';
+            if (submitBtn) {
+                submitBtn.disabled = true;
+                submitBtn.setAttribute('aria-disabled', 'true');
+                submitBtn.textContent = isRegister ? 'Creating Account…' : 'Signing In…';
+            }
+        } else {
+            delete form.dataset.authSubmitting;
+            if (submitBtn) {
+                submitBtn.disabled = false;
+                submitBtn.removeAttribute('aria-disabled');
+                submitBtn.textContent = defaultSubmitLabel;
+            }
+        }
+    }
+
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function' && !form.dataset.authPageshowBound) {
+        form.dataset.authPageshowBound = 'true';
+        window.addEventListener('pageshow', () => {
+            setAuthSubmitLock(false);
+        });
+    }
+
+    function showAuthBanner(message, kind = 'error') {
+        let banner = form.querySelector('[data-detail="auth-form-feedback"]') || authCard.querySelector('.auth-status-banner');
+        if (!message) {
+            if (banner) {
+                banner.textContent = '';
+                banner.style.display = 'none';
+                banner.removeAttribute('data-feedback-kind');
+            }
+            return;
+        }
+        if (!banner) {
+            banner = document.createElement('div');
+            banner.className = 'auth-form-feedback auth-status-banner';
+            banner.setAttribute('data-detail', 'auth-form-feedback');
+            banner.setAttribute('role', 'alert');
+            banner.setAttribute('aria-live', 'polite');
+            form.insertBefore(banner, form.firstChild);
+        }
+        banner.textContent = message;
+        banner.setAttribute('data-feedback-kind', kind);
+        banner.style.display = '';
+    }
 
     function clearFieldError(input) {
         input.classList.remove('is-error');
@@ -9568,69 +10025,70 @@ function initAuth() {
         });
     });
 
-    form.addEventListener('submit', (e) => {
-        e.preventDefault();
+    // Proactively acquire initial CSRF cookie/token when auth page initializes
+    fetchAuthCsrfToken();
 
-        // Clear existing errors & banners
+    form.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        if (form.dataset.authSubmitting === 'true') return;
+
         inputs.forEach(input => clearFieldError(input));
-        const existingBanner = authCard.querySelector('.auth-status-banner');
-        if (existingBanner) existingBanner.remove();
+        showAuthBanner('', 'info');
 
         let hasError = false;
         let firstInvalidInput = null;
 
-        // 1. Full name validation (Register page)
         const nameInput = form.querySelector('#full-name');
+        const nameVal = nameInput ? nameInput.value.trim() : '';
         if (nameInput) {
-            const val = nameInput.value.trim();
-            if (!val) {
+            if (!nameVal) {
                 setFieldError(nameInput, 'Please enter your full name.');
+                hasError = true;
+                if (!firstInvalidInput) firstInvalidInput = nameInput;
+            } else if (nameVal.length > 120) {
+                setFieldError(nameInput, 'Full name must be 120 characters or fewer.');
                 hasError = true;
                 if (!firstInvalidInput) firstInvalidInput = nameInput;
             }
         }
 
-        // 2. Email validation (Login & Register)
         const emailInput = form.querySelector('#email');
+        const emailVal = emailInput ? emailInput.value.trim().toLowerCase() : '';
         if (emailInput) {
-            const val = emailInput.value.trim();
             const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-            if (!val) {
+            if (!emailVal) {
                 setFieldError(emailInput, 'Email address is required.');
                 hasError = true;
                 if (!firstInvalidInput) firstInvalidInput = emailInput;
-            } else if (!emailRegex.test(val)) {
+            } else if (!emailRegex.test(emailVal)) {
                 setFieldError(emailInput, 'Please enter a valid email address.');
                 hasError = true;
                 if (!firstInvalidInput) firstInvalidInput = emailInput;
             }
         }
 
-        // 3. Password validation (Login & Register)
         const passwordInput = form.querySelector('#password');
+        const passVal = passwordInput ? passwordInput.value : '';
         if (passwordInput) {
-            const val = passwordInput.value;
-            if (!val) {
+            if (!passVal) {
                 setFieldError(passwordInput, 'Password is required.');
                 hasError = true;
                 if (!firstInvalidInput) firstInvalidInput = passwordInput;
-            } else if (val.length < 8) {
+            } else if (passVal.length < 8) {
                 setFieldError(passwordInput, 'Password must be at least 8 characters long.');
                 hasError = true;
                 if (!firstInvalidInput) firstInvalidInput = passwordInput;
             }
         }
 
-        // 4. Confirm password validation (Register)
         const confirmInput = form.querySelector('#password-confirm');
+        const confirmVal = confirmInput ? confirmInput.value : '';
         if (confirmInput) {
-            const val = confirmInput.value;
-            const passVal = passwordInput ? passwordInput.value : '';
-            if (!val) {
+            if (!confirmVal) {
                 setFieldError(confirmInput, 'Please confirm your password.');
                 hasError = true;
                 if (!firstInvalidInput) firstInvalidInput = confirmInput;
-            } else if (val !== passVal) {
+            } else if (confirmVal !== passVal) {
                 setFieldError(confirmInput, 'Passwords do not match.');
                 hasError = true;
                 if (!firstInvalidInput) firstInvalidInput = confirmInput;
@@ -9642,22 +10100,58 @@ function initAuth() {
         passwordInputs.forEach(p => { p.value = ''; });
 
         if (hasError) {
-            if (firstInvalidInput) firstInvalidInput.focus();
+            if (firstInvalidInput && typeof firstInvalidInput.focus === 'function') firstInvalidInput.focus();
             return;
         }
 
-        // Honest demonstration notice banner
-        const isRegister = !!nameInput;
-        const banner = document.createElement('div');
-        banner.className = 'auth-status-banner mt-6';
-        banner.setAttribute('role', 'status');
-        banner.setAttribute('aria-live', 'polite');
-        banner.innerHTML = `
-            <div style="font-weight: 600; margin-bottom: 4px; color: var(--color-primary, #C85C3A);">Demonstration Notice</div>
-            <div>${isRegister ? 'Account creation' : 'User authentication'} is currently in preview mode. Server-side authentication and session management are scheduled for the upcoming backend phase. No credentials were saved or submitted.</div>
-        `;
+        setAuthSubmitLock(true);
 
-        form.insertAdjacentElement('afterend', banner);
+        const outcome = isRegister
+            ? await registerViaApi({
+                name: nameVal,
+                email: emailVal,
+                password: passVal,
+                password_confirmation: confirmVal,
+            })
+            : await loginViaApi({
+                email: emailVal,
+                password: passVal,
+            });
+
+        if (outcome.status === 'registered' || outcome.status === 'authenticated') {
+            showAuthBanner(outcome.message || 'Signed in successfully.', 'success');
+            if (typeof window !== 'undefined' && window.location) {
+                window.location.href = 'dashboard.html';
+            }
+            return;
+        }
+
+        setAuthSubmitLock(false);
+
+        if (outcome.status === 'validation-error' && outcome.errors && typeof outcome.errors === 'object') {
+            const fieldMap = {
+                name: nameInput,
+                email: emailInput,
+                password: passwordInput,
+                password_confirmation: confirmInput,
+            };
+            let firstBackendInvalid = null;
+            Object.keys(outcome.errors).forEach(key => {
+                const msgs = Array.isArray(outcome.errors[key]) ? outcome.errors[key] : [String(outcome.errors[key] || '')];
+                const msg = msgs.find(m => typeof m === 'string' && m.trim()) || '';
+                if (msg && fieldMap[key]) {
+                    setFieldError(fieldMap[key], msg);
+                    if (!firstBackendInvalid) firstBackendInvalid = fieldMap[key];
+                }
+            });
+            showAuthBanner(outcome.message || 'Please check your entered details and try again.', 'error');
+            if (firstBackendInvalid && typeof firstBackendInvalid.focus === 'function') {
+                firstBackendInvalid.focus();
+            }
+            return;
+        }
+
+        showAuthBanner(outcome.message || 'Authentication failed. Please try again.', 'error');
     });
 }
 

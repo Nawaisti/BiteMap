@@ -37,7 +37,7 @@
             <a href="dashboard.html" aria-current="page" class="block w-full py-2.5 text-sm text-dark/80 border-b border-dark/8 font-medium hover:text-dark aria-[current=page]:text-terracotta aria-[current=page]:font-semibold transition-colors md:inline md:w-auto md:p-0 md:border-b-0">Profile</a>
           </li>
           <li class="w-full md:w-auto">
-            <a href="login.html" class="block w-full py-2.5 text-sm text-dark/80 font-medium hover:text-dark transition-colors md:inline md:w-auto md:p-0">Sign In</a>
+            <a href="login.html" data-auth-nav="signin" class="block w-full py-2.5 text-sm text-dark/80 font-medium hover:text-dark transition-colors md:inline md:w-auto md:p-0">Sign In</a>
           </li>
         </ul>
 
@@ -171,16 +171,22 @@
         </header>
         
         <article class="card profile-summary-card p-6 bg-white rounded-2xl border border-dark/15 shadow-sm max-w-[600px]" aria-label="Your profile information">
+          <div class="dashboard-auth-banner auth-status-banner mb-4" data-detail="dashboard-auth-banner" role="status" aria-live="polite" style="display: none;"></div>
           <dl class="summary-details grid grid-cols-[100px_1fr] items-center gap-2">
             <dt class="text-sm text-dark/65">Name</dt>
-            <dd class="text-base font-medium text-dark m-0 p-0 border-b-0">Guest</dd>
+            <dd class="text-base font-medium text-dark m-0 p-0 border-b-0" data-detail="profile-name">Guest</dd>
             <dt class="text-sm text-dark/65">Email</dt>
-            <dd class="text-base font-medium text-dark m-0 p-0 border-b-0">—</dd>
-            <dt class="text-sm text-dark/65">Phone</dt>
-            <dd class="text-base font-medium text-dark m-0 p-0 border-b-0">—</dd>
+            <dd class="text-base font-medium text-dark m-0 p-0 border-b-0" data-detail="profile-email">—</dd>
+            <dt class="text-sm text-dark/65">Account</dt>
+            <dd class="text-base font-medium text-dark m-0 p-0 border-b-0" data-detail="profile-role">Not signed in</dd>
+            <dt class="text-sm text-dark/65" data-detail="profile-restaurant-label" style="display: none;">Restaurant</dt>
+            <dd class="text-base font-medium text-dark m-0 p-0 border-b-0" data-detail="profile-restaurant" style="display: none;">—</dd>
           </dl>
-          <div class="mt-6">
-            <button type="button" class="btn btn-outline inline-flex items-center justify-center gap-2 py-3 px-6 border-2 border-dark rounded-full text-sm font-semibold text-dark bg-transparent hover:bg-dark hover:text-white focus-visible:bg-dark focus-visible:text-white transition-colors duration-250 whitespace-nowrap cursor-pointer">Edit Profile</button>
+          <div class="mt-6 flex flex-wrap items-center gap-3" data-detail="profile-actions">
+            <a href="login.html" class="btn btn-primary inline-flex items-center justify-center gap-2 py-2.5 px-6 border-2 border-terracotta rounded-full text-sm font-semibold text-white bg-terracotta hover:bg-[#B25132] hover:border-[#B25132] transition-colors duration-250 whitespace-nowrap cursor-pointer" data-detail="dashboard-signin-btn">Sign In</a>
+            <a href="register.html" class="btn btn-outline inline-flex items-center justify-center gap-2 py-2.5 px-6 border-2 border-dark rounded-full text-sm font-semibold text-dark bg-transparent hover:bg-dark hover:text-white transition-colors duration-250 whitespace-nowrap cursor-pointer" data-detail="dashboard-register-btn">Create Account</a>
+            <a href="../backend/restaurants" class="btn btn-outline inline-flex items-center justify-center gap-2 py-2.5 px-6 border-2 border-dark rounded-full text-sm font-semibold text-dark bg-transparent hover:bg-dark hover:text-white transition-colors duration-250 whitespace-nowrap cursor-pointer" data-detail="dashboard-manage-btn" style="display: none;">Manage Restaurants</a>
+            <button type="button" class="btn btn-outline inline-flex items-center justify-center gap-2 py-2.5 px-6 border-2 border-dark rounded-full text-sm font-semibold text-dark bg-transparent hover:bg-dark hover:text-white focus-visible:bg-dark focus-visible:text-white transition-colors duration-250 whitespace-nowrap cursor-pointer" data-detail="dashboard-logout-btn" style="display: none;">Sign Out</button>
           </div>
         </article>
       </section>

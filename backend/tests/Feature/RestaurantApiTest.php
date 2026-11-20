@@ -3,6 +3,7 @@
 namespace Tests\Feature;
 
 use App\Models\Restaurant;
+use App\Models\User;
 use Database\Seeders\RestaurantSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Tests\TestCase;
@@ -140,6 +141,14 @@ class RestaurantApiTest extends TestCase
     public function test_api_supports_post_put_patch_delete_and_validation_status_codes(): void
     {
         $this->seed(RestaurantSeeder::class);
+
+        // Unauthenticated requests to mutations are rejected with 401 before validation
+        $this->postJson('/api/restaurants', ['name' => 'Unauthorized'])
+            ->assertStatus(401)
+            ->assertJsonPath('code', 'UNAUTHENTICATED');
+
+        $admin = User::factory()->admin()->create();
+        $this->actingAs($admin);
 
         // Validation failure (422) — invalid fields + duplicate canonical slug
         $this->postJson('/api/restaurants', [

@@ -3,6 +3,7 @@
 namespace Tests\Feature;
 
 use App\Models\Restaurant;
+use App\Models\User;
 use Database\Seeders\RestaurantSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Schema;
@@ -52,6 +53,13 @@ class RestaurantCrudTest extends TestCase
     public function test_blade_crud_lifecycle_and_validation_work_correctly(): void
     {
         $this->seed(RestaurantSeeder::class);
+
+        // Unauthenticated visitor to Blade CRUD is redirected to login cleanly
+        $this->get(route('restaurants.index'))
+            ->assertRedirect(route('login'));
+
+        $admin = User::factory()->admin()->create();
+        $this->actingAs($admin);
 
         // Index
         $this->get(route('restaurants.index'))

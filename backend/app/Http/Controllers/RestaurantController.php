@@ -12,20 +12,30 @@ class RestaurantController extends Controller
 {
     public function index(Request $request): View
     {
+        $this->authorize('viewAny', Restaurant::class);
+
         $search = trim((string) $request->query('q', ''));
         $category = trim((string) $request->query('category', ''));
+
+        $user = $request->user();
+        $scopedRestaurantId = ($user !== null && $user->isStaff())
+            ? ($user->restaurant_id ?? -1)
+            : null;
 
         $restaurants = Restaurant::filterForDiscovery([
             'q' => $search,
             'category' => $category,
             'sort' => 'Recommended',
-        ]);
+        ], $scopedRestaurantId);
 
-        $categories = Restaurant::query()
+        $categoriesQuery = Restaurant::query()
             ->select('category')
             ->distinct()
-            ->orderBy('category')
-            ->pluck('category');
+            ->orderBy('category');
+        if ($scopedRestaurantId !== null) {
+            $categoriesQuery->where('id', $scopedRestaurantId);
+        }
+        $categories = $categoriesQuery->pluck('category');
 
         return view('restaurants.index', [
             'restaurants' => $restaurants,
@@ -37,6 +47,8 @@ class RestaurantController extends Controller
 
     public function create(): View
     {
+        $this->authorize('create', Restaurant::class);
+
         $restaurant = new Restaurant([
             'reservation_enabled' => false,
             'hours' => [
@@ -60,6 +72,8 @@ class RestaurantController extends Controller
 
     public function store(RestaurantRequest $request): RedirectResponse
     {
+        $this->authorize('create', Restaurant::class);
+
         $restaurant = Restaurant::create($request->validatedPayload());
 
         return redirect()
@@ -69,6 +83,8 @@ class RestaurantController extends Controller
 
     public function show(Restaurant $restaurant): View
     {
+        $this->authorize('view', $restaurant);
+
         return view('restaurants.show', [
             'restaurant' => $restaurant,
             'todayStatus' => $restaurant->todayStatus(),
@@ -77,6 +93,8 @@ class RestaurantController extends Controller
 
     public function edit(Restaurant $restaurant): View
     {
+        $this->authorize('update', $restaurant);
+
         return view('restaurants.edit', [
             'restaurant' => $restaurant,
         ]);
@@ -84,6 +102,8 @@ class RestaurantController extends Controller
 
     public function update(RestaurantRequest $request, Restaurant $restaurant): RedirectResponse
     {
+        $this->authorize('update', $restaurant);
+
         $restaurant->update($request->validatedPayload());
 
         return redirect()
@@ -93,6 +113,8 @@ class RestaurantController extends Controller
 
     public function destroy(Restaurant $restaurant): RedirectResponse
     {
+        $this->authorize('delete', $restaurant);
+
         $name = $restaurant->name;
         $restaurant->delete();
 

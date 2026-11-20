@@ -10,7 +10,9 @@
             Database-backed Week 9 &amp; 10 management console ({{ $restaurants->count() }} {{ $restaurants->count() === 1 ? 'record' : 'records' }}).
         </p>
     </div>
-    <a href="{{ route('restaurants.create') }}" class="btn btn-primary">+ Create Restaurant</a>
+    @can('create', \App\Models\Restaurant::class)
+        <a href="{{ route('restaurants.create') }}" class="btn btn-primary">+ Create Restaurant</a>
+    @endcan
 </div>
 
 <section class="card" style="margin-bottom: 20px;">
@@ -94,14 +96,18 @@
                             <td>
                                 <div style="display: flex; flex-wrap: wrap; gap: 6px;">
                                     <a href="{{ route('restaurants.show', $restaurant) }}" class="btn btn-secondary btn-sm">View</a>
-                                    <a href="{{ route('restaurants.edit', $restaurant) }}" class="btn btn-secondary btn-sm">Edit</a>
-                                    <form method="POST"
-                                          action="{{ route('restaurants.destroy', $restaurant) }}"
-                                          onsubmit="return confirm({{ \Illuminate\Support\Js::from('Delete ' . $restaurant->name . ' permanently?') }});">
-                                        @csrf
-                                        @method('DELETE')
-                                        <button type="submit" class="btn btn-danger btn-sm">Delete</button>
-                                    </form>
+                                    @can('update', $restaurant)
+                                        <a href="{{ route('restaurants.edit', $restaurant) }}" class="btn btn-secondary btn-sm">Edit</a>
+                                    @endcan
+                                    @can('delete', $restaurant)
+                                        <form method="POST"
+                                              action="{{ route('restaurants.destroy', $restaurant) }}"
+                                              onsubmit="return confirm({{ \Illuminate\Support\Js::from('Delete ' . $restaurant->name . ' permanently?') }});">
+                                            @csrf
+                                            @method('DELETE')
+                                            <button type="submit" class="btn btn-danger btn-sm">Delete</button>
+                                        </form>
+                                    @endcan
                                 </div>
                             </td>
                         </tr>

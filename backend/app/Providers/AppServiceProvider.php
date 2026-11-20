@@ -3,8 +3,10 @@
 namespace App\Providers;
 
 use App\Models\Restaurant;
+use App\Policies\RestaurantPolicy;
 use Illuminate\Cache\RateLimiting\Limit;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\ServiceProvider;
 use Throwable;
@@ -24,11 +26,21 @@ class AppServiceProvider extends ServiceProvider
      */
     public function boot(): void
     {
+        Gate::policy(Restaurant::class, RestaurantPolicy::class);
+
         $rateLimitResponse = static fn () => response()->json([
             'status' => 'error',
             'source' => 'BiteMap Laravel REST API v1',
             'code' => 'TOO_MANY_REQUESTS',
             'message' => 'Too many reservation requests. Please wait before trying again.',
+            'timestamp' => gmdate('c'),
+        ], 429);
+
+        $authRateLimitResponse = static fn () => response()->json([
+            'status' => 'error',
+            'source' => 'BiteMap Laravel REST API v1',
+            'code' => 'TOO_MANY_REQUESTS',
+            'message' => 'Too many authentication attempts. Please wait a minute before trying again.',
             'timestamp' => gmdate('c'),
         ], 429);
 
@@ -63,6 +75,25 @@ class AppServiceProvider extends ServiceProvider
                 ->response($rateLimitResponse);
         });
 
+        RateLimiter::for('auth-login', function (Request $request) use ($authRateLimitResponse) {
+            $rawEmail = $request->input('email');
+            $normalizedEmail = is_string($rawEmail) ? strtolower(trim($rawEmail)) : '';
+            $bucket = $request->ip() . '|' . ($normalizedEmail !== '' ? $normalizedEmail : 'anonymous');
+
+            if ($request->is('api/*') || $request->expectsJson()) {
+                return Limit::perMinute(10)
+                    ->by($bucket)
+                    ->response($authRateLimitResponse);
+            }
+
+            return Limit::perMinute(10)->by($bucket);
+        });
+
+        RateLimiter::for('auth-register', function (Request $request) use ($authRateLimitResponse) {
+            return Limit::perMinute(5)
+                ->by($request->ip())
+                ->response($authRateLimitResponse);
+        });
     }
 
     /**

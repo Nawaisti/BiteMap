@@ -72,6 +72,8 @@ class RestaurantController extends Controller
 
     public function store(RestaurantRequest $request): JsonResponse
     {
+        $this->authorize('create', Restaurant::class);
+
         $restaurant = Restaurant::create($request->validatedPayload());
 
         return response()->json([
@@ -85,6 +87,8 @@ class RestaurantController extends Controller
 
     public function update(RestaurantRequest $request, Restaurant $restaurant): JsonResponse
     {
+        $this->authorize('update', $restaurant);
+
         $restaurant->update($request->validatedPayload());
 
         return response()->json([
@@ -98,6 +102,8 @@ class RestaurantController extends Controller
 
     public function destroy(Restaurant $restaurant): JsonResponse
     {
+        $this->authorize('delete', $restaurant);
+
         $deletedId = $restaurant->id;
         $deletedSlug = $restaurant->slug;
         $restaurant->delete();

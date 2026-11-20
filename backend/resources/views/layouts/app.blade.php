@@ -174,10 +174,22 @@
                 <span>BiteMap &middot; Restaurant Atlas Admin</span>
             </a>
             <nav class="nav-links" aria-label="Laravel Management Navigation">
-                <a href="{{ route('restaurants.index') }}">Restaurants</a>
-                <a href="{{ route('restaurants.create') }}">+ Add Restaurant</a>
-                <a href="{{ url('/api/restaurants') }}" target="_blank" rel="noopener">REST API JSON</a>
-                <a href="/">Legacy BiteMap Home</a>
+                @auth
+                    <a href="{{ route('restaurants.index') }}">Restaurants</a>
+                    @can('create', \App\Models\Restaurant::class)
+                        <a href="{{ route('restaurants.create') }}">+ Add Restaurant</a>
+                    @endcan
+                    <a href="{{ url('/api/restaurants') }}" target="_blank" rel="noopener">REST API JSON</a>
+                    <span class="badge badge-open">{{ auth()->user()->name }} ({{ auth()->user()->resolvedRole()->label() }})</span>
+                    <form method="POST" action="{{ route('logout') }}" style="display: inline; margin: 0;">
+                        @csrf
+                        <button type="submit" class="btn btn-secondary btn-sm">Sign Out</button>
+                    </form>
+                @else
+                    <a href="{{ route('login') }}">Sign In</a>
+                    <a href="{{ url('/api/restaurants') }}" target="_blank" rel="noopener">REST API JSON</a>
+                @endauth
+                <a href="{{ url('/../index.php') }}">Legacy BiteMap Home</a>
             </nav>
         </div>
     </header>
