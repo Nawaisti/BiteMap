@@ -26,9 +26,20 @@
                 <input id="password" name="password" type="password" required autocomplete="current-password">
             </div>
 
+            @php
+                $frontendHomeUrl = trim((string) config('bitemap.frontend_home_url', ''));
+                if ($frontendHomeUrl !== '') {
+                    $cleanFrontendBase = preg_replace('/[?#].*$/', '', $frontendHomeUrl);
+                    $cleanFrontendBase = preg_replace('#/index\.(?:php|html)$#i', '', (string) $cleanFrontendBase);
+                    $customerPortalUrl = rtrim((string) $cleanFrontendBase, '/') . '/pages/login.html';
+                } else {
+                    $customerPortalUrl = url('/../pages/login.html');
+                }
+            @endphp
+
             <div style="display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-top: 12px;">
                 <button type="submit" class="btn btn-primary">Sign In</button>
-                <a href="{{ url('/../pages/login.html') }}" class="hint">Customer Portal</a>
+                <a href="{{ $customerPortalUrl }}" class="hint">Customer Portal</a>
             </div>
         </form>
     </section>
