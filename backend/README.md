@@ -1,57 +1,43 @@
-<p align="center"><a href="https://laravel.com" target="_blank"><img src="https://raw.githubusercontent.com/laravel/art/master/logo-lockup/5%20SVG/2%20CMYK/1%20Full%20Color/laravel-logolockup-cmyk-red.svg" width="400" alt="Laravel Logo"></a></p>
+# BiteMap Backend — Laravel 13 Setup & API Guide
 
-<p align="center">
-<a href="https://github.com/laravel/framework/actions"><img src="https://github.com/laravel/framework/workflows/tests/badge.svg" alt="Build Status"></a>
-<a href="https://packagist.org/packages/laravel/framework"><img src="https://img.shields.io/packagist/dt/laravel/framework" alt="Total Downloads"></a>
-<a href="https://packagist.org/packages/laravel/framework"><img src="https://img.shields.io/packagist/v/laravel/framework" alt="Latest Stable Version"></a>
-<a href="https://packagist.org/packages/laravel/framework"><img src="https://img.shields.io/packagist/l/laravel/framework" alt="License"></a>
-</p>
+Laravel backend module for **BiteMap — Culinary Adventure**, mounted at `/backend/` alongside the legacy PHP MVC frontend under the same origin (`http://localhost/BiteMap/` + `/backend/` or `http://bitemap.test/` + `/backend/`).
 
-## About Laravel
+## Prerequisites & Configuration
+1. Copy `.env.example` to `.env` if setting up a fresh checkout and configure MariaDB (`DB_CONNECTION=mysql`, `DB_DATABASE=bitemap`, `SESSION_PATH=/backend`, `APP_URL=http://bitemap.test/backend` or `http://localhost/backend`).
+2. Configure XAMPP Apache using [docs/xampp-apache-bitemap.conf.example](../docs/xampp-apache-bitemap.conf.example) so Apache mounts **only** `backend/public` at `/backend` (`RewriteBase /backend/` in `public/.htaccess`).
+   - If using `http://localhost/BiteMap/` + `/backend/`, optionally set `BITEMAP_FRONTEND_URL=/BiteMap/index.php` in `.env` so the Blade header's **Legacy BiteMap Home** link returns to `/BiteMap/index.php`.
 
-Laravel is a web application framework with expressive, elegant syntax. We believe development must be an enjoyable and creative experience to be truly fulfilling. Laravel takes the pain out of development by easing common tasks used in many web projects, such as:
-
-- [Simple, fast routing engine](https://laravel.com/docs/routing).
-- [Powerful dependency injection container](https://laravel.com/docs/container).
-- Multiple back-ends for [session](https://laravel.com/docs/session) and [cache](https://laravel.com/docs/cache) storage.
-- Expressive, intuitive [database ORM](https://laravel.com/docs/eloquent).
-- Database agnostic [schema migrations](https://laravel.com/docs/migrations).
-- [Robust background job processing](https://laravel.com/docs/queues).
-- [Real-time event broadcasting](https://laravel.com/docs/broadcasting).
-
-Laravel is accessible, powerful, and provides tools required for large, robust applications.
-
-## Learning Laravel
-
-Laravel has the most extensive and thorough [documentation](https://laravel.com/docs) and video tutorial library of all modern web application frameworks, making it a breeze to get started with the framework.
-
-In addition, [Laracasts](https://laracasts.com) contains thousands of video tutorials on a range of topics including Laravel, modern PHP, unit testing, and JavaScript. Boost your skills by digging into our comprehensive video library.
-
-You can also watch bite-sized lessons with real-world projects on [Laravel Learn](https://laravel.com/learn), where you will be guided through building a Laravel application from scratch while learning PHP fundamentals.
-
-## Agentic Development
-
-Laravel's predictable structure and conventions make it ideal for AI coding agents like Claude Code, Cursor, and GitHub Copilot. Install [Laravel Boost](https://laravel.com/docs/ai) to supercharge your AI workflow:
-
+## Database Initialization & Seeding
 ```bash
-composer require laravel/boost --dev
+cd /mnt/d/Development/BiteMap/backend
+php artisan key:generate
+php artisan migrate --seed
+```
+- **Idempotent Restaurant Seed (`RestaurantSeeder`):** Imports the canonical Malang spots from `../data/restaurants.php`.
+- **Safe User Seed (`UserSeeder`):** Only runs in `local`/`testing` environments when `BITEMAP_DEMO_ADMIN_PASSWORD`, `BITEMAP_DEMO_STAFF_PASSWORD`, and/or `BITEMAP_DEMO_CUSTOMER_PASSWORD` are supplied. Existing users and passwords are never overwritten, and `APP_ENV=production` is strictly blocked.
+- **Explicit User CLI:**
+  ```bash
+  php artisan bitemap:create-user --name="Platform Admin" --email="admin@bitemap.local" --role=admin
+  ```
 
-php artisan boost:install
+## Key Endpoints & Middleware
+- **Middleware (`bootstrap/app.php`):**
+  - Public `GET /api/restaurants*` and stateless guest `POST/GET /api/reservations*` do not require cookies/CSRF.
+  - `api.stateful` (session cookies + CSRF + binding) protects `/api/auth/*`, `POST/PUT/PATCH/DELETE /api/restaurants*`, and `/api/admin/reservations*`.
+  - Blade `/backend/restaurants` uses Laravel `web` session + CSRF middleware and `RestaurantPolicy`.
+- **Roles (`App\Enums\UserRole`):** `customer`, `staff` (scoped to assigned `restaurant_id`), `admin` (cross-restaurant access).
+
+## Running Laravel Tests
+Uses in-memory SQLite (`phpunit.xml`), keeping the local MariaDB development database untouched:
+```bash
+wsl -d Ubuntu -e bash -lc "cd /mnt/d/Development/BiteMap/backend && php artisan test"
 ```
 
-Boost provides your agent 15+ tools and skills that help agents build Laravel applications while following best practices.
+---
 
-## Contributing
+*Upstream Laravel framework references follow below.*
 
-Thank you for considering contributing to the Laravel framework! The contribution guide can be found in the [Laravel documentation](https://laravel.com/docs/contributions).
-
-## Code of Conduct
-
-In order to ensure that the Laravel community is welcoming to all, please review and abide by the [Code of Conduct](https://laravel.com/docs/contributions#code-of-conduct).
-
-## Security Vulnerabilities
-
-If you discover a security vulnerability within Laravel, please send an e-mail to Taylor Otwell via [taylor@laravel.com](mailto:taylor@laravel.com). All security vulnerabilities will be promptly addressed.
+<p align="center"><a href="https://laravel.com" target="_blank"><img src="https://raw.githubusercontent.com/laravel/art/master/logo-lockup/5%20SVG/2%20CMYK/1%20Full%20Color/laravel-logolockup-cmyk-red.svg" width="400" alt="Laravel Logo"></a></p>
 
 ## License
 

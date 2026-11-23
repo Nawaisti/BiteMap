@@ -1,6 +1,8 @@
 <?php
 
 return [
+    'frontend_home_url' => env('BITEMAP_FRONTEND_URL'),
+
     /*
     |--------------------------------------------------------------------------
     | Local / Testing Demo Account Passwords

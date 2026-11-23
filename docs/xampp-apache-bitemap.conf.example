@@ -1,0 +1,104 @@
+# ==============================================================================
+# BiteMap — Reproducible XAMPP Apache Configuration Example (L-03)
+# ==============================================================================
+# Do NOT let scripts overwrite your host Apache config automatically.
+# Copy ONLY the chosen section into your XAMPP Apache configuration, adapt
+# paths (D:/Development/BiteMap) if your checkout lives elsewhere, ensure
+# `LoadModule rewrite_module modules/mod_rewrite.so` is enabled in httpd.conf,
+# verify syntax with:
+#     C:\xampp\apache\bin\httpd.exe -t
+# and restart Apache from the XAMPP Control Panel.
+#
+# Laravel relies on `backend/public/.htaccess` (`RewriteBase /backend/`) so the
+# `/backend` Alias path is preserved across both VirtualHost and localhost mounts.
+# ==============================================================================
+
+
+# ------------------------------------------------------------------------------
+# OPTION A (Recommended): Same-Origin VirtualHost (http://bitemap.test/)
+# Paste into: C:\xampp\apache\conf\extra\httpd-vhosts.conf
+# Also add to Windows C:\Windows\System32\drivers\etc\hosts:
+#     127.0.0.1 bitemap.test
+# Set in backend/.env:
+#     APP_URL=http://bitemap.test/backend
+#     SESSION_PATH=/backend
+# ------------------------------------------------------------------------------
+<VirtualHost *:80>
+    ServerName bitemap.test
+    DocumentRoot "D:/Development/BiteMap"
+
+    <Directory "D:/Development/BiteMap">
+        Options -Indexes +FollowSymLinks +Includes
+        AllowOverride All
+        Require all granted
+    </Directory>
+
+    # Mount ONLY Laravel's public/ directory under /backend
+    Alias /backend "D:/Development/BiteMap/backend/public"
+
+    # Protect all Laravel internal directories from direct HTTP access
+    <Directory "D:/Development/BiteMap/backend">
+        AllowOverride None
+        Require all denied
+    </Directory>
+
+    <DirectoryMatch "(?i)^D:/Development/BiteMap/backend/(?!public(?:/|$))">
+        AllowOverride None
+        Require all denied
+    </DirectoryMatch>
+
+    # Allow access only to backend/public/ (with .htaccess RewriteBase /backend/)
+    <Directory "D:/Development/BiteMap/backend/public">
+        Options -Indexes +FollowSymLinks
+        AllowOverride All
+        Require all granted
+    </Directory>
+
+    # Prevent Windows case-insensitive bypass of /backend Alias (e.g. /Backend/)
+    <LocationMatch "^/(?!backend(?:/|$))(?i:backend)(?:/|$)">
+        Require all denied
+    </LocationMatch>
+
+    # Protect repository internals and environment secrets
+    <Directory "D:/Development/BiteMap/.git">
+        AllowOverride None
+        Require all denied
+    </Directory>
+
+    <FilesMatch "(^\.env(\..*)?$|composer\.(json|lock)$|package(-lock)?\.json$|phpunit\.xml$)">
+        Require all denied
+    </FilesMatch>
+
+    ErrorLog "logs/bitemap-error.log"
+    CustomLog "logs/bitemap-access.log" common
+</VirtualHost>
+
+
+# ------------------------------------------------------------------------------
+# OPTION B: Standard XAMPP Localhost Subdirectory Aliases
+# Paste inside httpd.conf (or an included extra conf file) when you do not want
+# to edit C:\Windows\System32\drivers\etc\hosts:
+#   - Frontend URL:  http://localhost/BiteMap/index.php
+#   - Laravel API:   http://localhost/backend/api/restaurants
+#   - Blade CRUD:    http://localhost/backend/restaurants
+# Optional in backend/.env for "Legacy BiteMap Home" nav link:
+#   BITEMAP_FRONTEND_URL=/BiteMap/index.php
+#   SESSION_PATH=/backend
+# ------------------------------------------------------------------------------
+# Alias /BiteMap "D:/Development/BiteMap"
+# <Directory "D:/Development/BiteMap">
+#     Options -Indexes +FollowSymLinks
+#     AllowOverride All
+#     Require all granted
+# </Directory>
+#
+# Alias /backend "D:/Development/BiteMap/backend/public"
+# <DirectoryMatch "(?i)^D:/Development/BiteMap/backend/(?!public(?:/|$))">
+#     AllowOverride None
+#     Require all denied
+# </DirectoryMatch>
+# <Directory "D:/Development/BiteMap/backend/public">
+#     Options -Indexes +FollowSymLinks
+#     AllowOverride All
+#     Require all granted
+# </Directory>

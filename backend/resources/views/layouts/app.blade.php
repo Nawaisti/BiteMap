@@ -189,7 +189,7 @@
                     <a href="{{ route('login') }}">Sign In</a>
                     <a href="{{ url('/api/restaurants') }}" target="_blank" rel="noopener">REST API JSON</a>
                 @endauth
-                <a href="{{ url('/../index.php') }}">Legacy BiteMap Home</a>
+                <a href="{{ config('bitemap.frontend_home_url') ?: url('/../index.php') }}">Legacy BiteMap Home</a>
             </nav>
         </div>
     </header>

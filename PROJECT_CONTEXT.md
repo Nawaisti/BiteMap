@@ -1,6 +1,6 @@
 # BITEMAP — PROJECT CONTEXT & COMPREHENSIVE HANDOFF
 **Dokumentasi Resmi Preservasi Konteks Proyek (Web Programming Course Project)**
-*Terakhir Diperbarui: 2026-11-08 · Git Baseline Commit: `9669ecd` · Branch: `main`*
+*Terakhir Diperbarui: 2026-11-23 · Milestone Baseline: M5.1 (pasca M4.2 `32497df`) · Branch: `main`*
 
 > **PENTING UNTUK AGENT / DEVELOPER BARU:**  
 > Dokumen ini adalah satu-satunya sumber kebenaran (*single source of truth*) untuk proyek **BiteMap**. Dokumen ini dibuat sebelum instal ulang Windows agar developer/agent baru dapat langsung melanjutkan pengembangan tanpa kehilangan konteks historis, aturan arsitektur, atau keputusan desain yang telah disepakati.  
@@ -93,19 +93,29 @@ Gaya visual BiteMap telah dikunci dengan arahan **Warm Editorial + Modern Discov
    - Header menyesuaikan dengan menyembunyikan sub-label pada `<400px` agar HUD Level/XP dan tombol burger tidak berdesakan.
    - Kontainer peta Leaflet dilindungi dengan `overflow-hidden` untuk menahan koordinat transform internal Leaflet proxy.
 
-### B. Fitur yang Belum Selesai / Masih Berupa Frontend Preview (Menunggu Week 8+)
-1. **Database Relasional (MySQL / MariaDB / SQLite):**
-   - *Status saat ini:* Data masih dimuat dari PHP arrays (`data/restaurants.php`, `data/quests.php`).
-   - *Rencana Week 8:* Migrasi data ke database MySQL/PDO, pembuatan tabel `restaurants`, `menus`, `quests`, `users`, `reservations`.
-2. **Sistem Otentikasi & Sesi Server:**
-   - *Status saat ini:* `pages/login.html` dan `pages/register.html` baru merupakan form UI mock-up. State akun saat ini disimpan di `localStorage`.
-   - *Rencana Week 8:* Implementasi `session_start()`, password hashing (`password_hash`), registrasi & login PHP dengan validasi server-side.
-3. **Backend Reservasi Meja:**
-   - *Status saat ini:* `pages/reservation.html` dan `pages/reservation-ticket.html` adalah simulasi frontend interaktif. Belum menyimpan tiket ke database.
-4. **Portal Pengelola Restoran (*Staff/Owner Portal*):**
-   - Belum diimplementasikan (direncanakan untuk fase lanjutan).
-5. **Dashboard Admin Dinamis:**
-   - `pages/admin.html` masih berupa prototype frontend statis.
+### B. Fitur Terimplementasi Pasca Week 7 (M2 – M5.1 Verified)
+1. **Backend Laravel 13 & MariaDB (`backend/` — M2):**
+   - Migrasi `restaurants`, `reservations`, dan `users` (`role` & `restaurant_id`), `RestaurantSeeder` idempoten dari `data/restaurants.php`, Blade CRUD (`/backend/restaurants`), validasi `RestaurantRequest`, serta REST API `/backend/api/restaurants`.
+2. **Hidrasi Katalog Terpusat (`js/main.js` — M3.3A–M3.3C3):**
+   - Homepage, Explore, Detail Restoran, dan Favorites mengambil data live dari `/backend/api/restaurants` dengan fallback berjenjang (`api/restaurants.php` -> `api/restaurants.json` -> `data` statis).
+3. **Sistem Reservasi Guest-First & Token Wallet (M3.3C4–M3.3C5):**
+   - `pages/reservation.html` dan `pages/reservation-ticket.html` terhubung ke `POST /backend/api/reservations`, `GET /backend/api/reservations/{bookingCode}` (header `X-Reservation-Token`), `POST /backend/api/reservations/lookup`, dan `POST /backend/api/reservations/{bookingCode}/cancel`.
+   - Keamanan capability token SHA-256 satu arah, `idempotency_key` komposit per restoran, validasi jam operasional + minimum lead time 30 menit `Asia/Jakarta`, serta `localStorage['bitemap_reservation_wallet']`.
+4. **Otentikasi Sesi & Otorisasi Berbasis Peran (`UserRole` — M4.1):**
+   - Middleware selektif `api.stateful` (cookie sesi + CSRF) melindungi `/backend/api/auth/*`, mutasi `/backend/api/restaurants`, dan `/backend/api/admin/*` tanpa mengganggu akses publik/tamu.
+   - Peran `customer`, `staff` (dibatasi ketat ke `restaurant_id` miliknya melalui `RestaurantPolicy`), dan `admin` terhubung penuh ke `pages/login.html`, `pages/register.html`, `pages/dashboard.html`, dan Blade `/backend/restaurants`.
+5. **Manajemen Reservasi Staff/Admin & Siklus Hidup Lengkap (M4.2):**
+   - `pages/admin.html` terhubung langsung ke `/backend/api/admin/reservations*` dengan `ReservationPolicy`, transaksi database `lockForUpdate()`, dan transisi state machine `pending -> confirmed / rejected / cancelled -> completed / no_show / cancelled`.
+   - `pages/reservation-ticket.html` dan `pages/dashboard.html` menyinkronkan status terbaru dan menonaktifkan pembatalan tamu pada booking berstatus `confirmed` (`409 INVALID_STATUS_TRANSITION`).
+6. **Hardening & Kesiapan Demo Akademik (M5.1):**
+   - **`L-01`:** Notifikasi non-blokir pada `dashboard.html` untuk membedakan entri dompet token yang tidak lagi cocok di server dengan kegagalan jaringan/rate-limit sementara (tanpa menghapus entri otomatis atau membocorkan token).
+   - **`L-02`:** Klasifikasi jadwal berbasis `Asia/Jakarta` (`isReservationSchedulePast`) menampilkan seksi `Past Reservations · Awaiting Staff Update` terpisah dari `Upcoming Reservation` dan `Reservation History` tanpa mengubah status DB secara sepihak.
+   - **`L-03`:** Template konfigurasi Apache terdokumentasi di `docs/xampp-apache-bitemap.conf.example` + dukungan opsional `BITEMAP_FRONTEND_URL`.
+
+### C. Ruang Lingkup Opsional Belum Diimplementasikan (Di Luar Batas M5.1)
+- **M4.3 (Opsional):** Penautan histori reservasi/favorit ke `reservations.user_id` lintas perangkat untuk customer login.
+- **M5.2 (Opsional):** Normalisasi array JSON menu & quest menjadi tabel relasional terpisah di MariaDB.
+- **Deployment Lingkungan Produksi Eksternal:** Verifikasi saat ini terbatas pada **XAMPP Apache + MariaDB lokal**.
 
 ---
 
@@ -172,7 +182,17 @@ BiteMap/
 ├── docs/
 │   ├── curriculum_compliance_week1-7.md # Laporan audit kepatuhan kurikulum Week 1-7 (PASS)
 │   ├── Menu Okiru.pdf              # Dokumen PDF menu resmi Okiru Ramen
-│   └── BiteMap_Okiru_Ramen_Profile_Reference_v1.docx # Dokumen referensi profil
+│   ├── BiteMap_Okiru_Ramen_Profile_Reference_v1.docx # Dokumen referensi profil
+│   ├── xampp-apache-bitemap.conf.example # Template konfigurasi XAMPP Apache VirtualHost & Alias
+│   └── analysis/BITEMAP_ACADEMIC_ALIGNMENT_AND_ROADMAP.md # Analisis roadmap Week 9–10
+│
+├── backend/                        # Backend Laravel 13 + MariaDB + PHPUnit (M2, M3.3C5, M4.1, M4.2)
+│   ├── app/                        # Controllers (Web & API), Enums, Policies, Requests, Models
+│   ├── database/                   # Migrations & Idempotent Seeders (RestaurantSeeder, UserSeeder)
+│   ├── public/.htaccess            # RewriteBase /backend/ untuk Apache Alias/VHost
+│   ├── resources/views/            # Blade Auth & Restaurant CRUD (/backend/restaurants)
+│   ├── routes/                     # web.php & api.php (api.stateful + role:admin,staff)
+│   └── tests/                      # 45 unit & feature tests (SQLite in-memory via phpunit.xml)
 │
 ├── includes/                       # Helper functions prosedural
 │   ├── functions.php               # Fungsi helper murni (e(), formatRupiah(), isOpenNow())
@@ -188,20 +208,29 @@ BiteMap/
 │   ├── restaurant.php              # Entry point MVC Detail Restoran (?id=...)
 │   ├── explore.html                # Snapshot statis Explore (JANGAN sembarangan ditimpa)
 │   ├── restaurant.html             # Snapshot statis detail restoran
-│   ├── dashboard.html              # Explorer profile, status badge, riwayat XP & favorit
-│   ├── reservation.html            # Halaman formulir simulasi reservasi meja
-│   ├── reservation-ticket.html     # Halaman tiket konfirmasi reservasi digital
-│   ├── login.html                  # Halaman mockup customer sign in
-│   ├── register.html               # Halaman mockup customer register
-│   └── admin.html                  # Halaman mockup dashboard admin
+│   ├── dashboard.html              # Profil, XP/Badges, Wallet sync (L-01/L-02), Favorites & Profile Auth
+│   ├── reservation.html            # Formulir reservasi live terhubung ke POST /backend/api/reservations
+│   ├── reservation-ticket.html     # Tiket reservasi live & pembatalan token (X-Reservation-Token)
+│   ├── login.html                  # Halaman sign-in Laravel session + CSRF (Customer/Staff/Admin)
+│   ├── register.html               # Halaman registrasi customer Laravel + validasi server
+│   └── admin.html                  # Console operasional reservasi live Staff & Admin (M4.2)
 │
-├── scratch/                        # [DI-BACKUP] Script otomasi pengujian regresi & audit
-│   ├── test_mvc.py                 # Uji syntax PHP (php -l), model purity, 10 dynamic routes
-│   ├── test_api.py                 # Uji 7 endpoint REST API JSON
+├── scratch/                        # [DI-BACKUP / .gitignore] Script otomasi pengujian & QA
+│   ├── test_mvc.py                 # Uji syntax PHP, model purity, 10 dynamic MVC routes
+│   ├── test_api.py                 # Uji 7 endpoint legacy REST API JSON
 │   ├── test_quest_engine.mjs       # Uji simulasi mesin XP, level progression, badge unlock
 │   ├── test_badge_favorite_audit.py# Uji audit visual card layout & zero overlap
 │   ├── test_acceptance_flows.mjs   # Uji acceptance flow (alamat Okiru, pin, Next Stop)
 │   ├── test_live_functional_flows.mjs # Uji flow browser live via Chrome DevTools Protocol
+│   ├── test_catalog_store.mjs      # Uji frontend Catalog Store hydration & fallback
+│   ├── test_favorites_safety.mjs   # Uji preservasi favorites lintas sumber data
+│   ├── test_home_integration.mjs   # Uji integrasi Homepage + Atlas live
+│   ├── test_explore_integration.mjs# Uji integrasi Explore + filter + peta
+│   ├── test_detail_integration.mjs # Uji integrasi Detail Restoran + jam WIB + CTA
+│   ├── test_reservation_integration.mjs # Uji reservasi M3.3C4–C5, Wallet, Idempotency & Security
+│   ├── test_auth_integration.mjs   # Uji Auth & RBAC frontend M4.1
+│   ├── test_admin_reservation_integration.mjs # Uji portal Staff/Admin M4.2 & Guest Sync
+│   ├── test_m51_hardening.mjs      # Uji regresi M5.1 hardening (L-01, L-02, L-03)
 │   ├── capture_cdp_true_viewports.mjs # Tool screenshot akurat 360/390/768/1366 via CDP
 │   └── sync_home_only.py           # Tool sinkronisasi index.html khusus homepage
 │
@@ -241,54 +270,53 @@ Developer atau agent baru **wajib memperhatikan poin-poin berikut** agar tidak t
 ## 6. Cara Menjalankan, Membangun & Menguji Proyek
 
 ### A. Prasyarat Lingkungan
-- **PHP:** Versi 8.1, 8.2, atau 8.3 (dapat menggunakan binary PHP dari XAMPP, misal `C:\xampp\php\php.exe`).
-- **Node.js:** Versi 18+ (disarankan Node.js 20 atau 24).
-- **Web Browser:** Google Chrome (tersedia untuk automasi pengujian CDP).
+- **PHP:** Versi 8.2+ (diverifikasi pada PHP 8.4 via XAMPP dan WSL Ubuntu).
+- **MariaDB:** MariaDB lokal via XAMPP (`bitemap` sebagai database pengembangan kanonikal).
+- **Apache XAMPP + `mod_rewrite`:** Dikonfigurasi menggunakan `docs/xampp-apache-bitemap.conf.example` (`http://bitemap.test/` VirtualHost atau `http://localhost/BiteMap/` + `/backend/` Alias).
+- **Node.js & npm:** Node 20+ (`@tailwindcss/cli` v4 untuk build CSS dan VM suite).
+- **Python 3 & Google Chrome:** Tersedia untuk pengujian legacy MVC/API dan Chrome DevTools Protocol.
 
-### B. Menjalankan Server Lokal PHP
-Jalankan salah satu perintah berikut dari root folder `E:\College\Web\BiteMap`:
-```bash
-# Menggunakan PHP di PATH sistem:
-php -S 127.0.0.1:8000
-
-# Atau menggunakan XAMPP di Windows:
-"C:\xampp\php\php.exe" -S 127.0.0.1:8000
-```
-Buka di browser: `http://127.0.0.1:8000/index.php`
+### B. Menjalankan Stack Lokal & Setup Database
+1. Pastikan modul **Apache** dan **MySQL (MariaDB)** di XAMPP Control Panel aktif.
+2. Untuk inisialisasi database baru yang kosong, gunakan file konfigurasi `backend/.env` (`DB_DATABASE=...`) dan jalankan:
+   ```bash
+   cd /mnt/d/Development/BiteMap/backend
+   php artisan migrate --seed
+   ```
+   *(Jangan jalankan `migrate:fresh` terhadap database yang berisi data penting. Akun demo hanya di-seed bila env var `BITEMAP_DEMO_*_PASSWORD` diisi pada mode lokal, atau dibuat manual dengan `php artisan bitemap:create-user`.)*
+3. Buka di browser:
+   - Alias XAMPP Localhost: `http://localhost/BiteMap/index.php` & Laravel `/backend/restaurants` (`http://localhost/backend/restaurants`)
+   - Atau VirtualHost: `http://bitemap.test/index.php` & `http://bitemap.test/backend/restaurants`
 
 ### C. Mengompilasi CSS (Tailwind v4)
-Jika Anda mengubah class Tailwind di template:
-```bash
-# Install dependensi (hanya jika node_modules belum ada):
+Jika mengubah class Tailwind di template atau JS:
+```powershell
 npm install
-
-# Kompilasi CSS satu kali:
-npm run build:css
-
-# Atau watch mode saat development:
-npm run watch:css
+npm.cmd run build:css
 ```
 
-### D. Menjalankan Suite Pengujian Regresi Otomatis
-Semua script pengujian tersimpan di folder `scratch/` dan dapat dijalankan langsung:
+### D. Menjalankan Seluruh Suite Pengujian Otomatis
+```powershell
+# 1. Laravel PHPUnit (via WSL Ubuntu):
+wsl -d Ubuntu -e bash -lc "cd /mnt/d/Development/BiteMap/backend && php artisan test"
 
-```bash
-# 1. Uji Syntax PHP & Model Purity & 10 Dynamic MVC Routes:
+# 2. Python Legacy MVC, REST API & Visual Audits:
 python scratch/test_mvc.py
-
-# 2. Uji 7 Endpoint REST API JSON:
 python scratch/test_api.py
-
-# 3. Uji Mesin Gamifikasi Quest, XP Deterministic & Badge Unlock:
-node scratch/test_quest_engine.mjs
-
-# 4. Uji Pemisahan Tombol Favorit & Badge Stop pada Kartu:
 python scratch/test_badge_favorite_audit.py
 
-# 5. Uji Alamat Faktual & Flow Acceptance:
+# 3. Node Integration & M5.1 Hardening Suites:
+node scratch/test_m51_hardening.mjs
+node scratch/test_admin_reservation_integration.mjs
+node scratch/test_auth_integration.mjs
+node scratch/test_reservation_integration.mjs
+node scratch/test_home_integration.mjs
+node scratch/test_explore_integration.mjs
+node scratch/test_detail_integration.mjs
+node scratch/test_catalog_store.mjs
+node scratch/test_favorites_safety.mjs
+node scratch/test_quest_engine.mjs
 node scratch/test_acceptance_flows.mjs
-
-# 6. Uji Live Browser Flow (Leaflet, Next Stop, Check-in, Reload Persistence via Chrome CDP):
 node scratch/test_live_functional_flows.mjs
 ```
 
@@ -297,24 +325,14 @@ node scratch/test_live_functional_flows.mjs
 ## 7. Status Git & Instruksi Workflow
 
 - **Branch Aktif:** `main`
-- **Baseline Commit Terakhir:** `9669ecd` (`refactor(home): implement Editorial Culinary Atlas and responsive mobile layout`)
+- **Riwayat Milestone Lokal Terbaru:** `M2` -> `M3.3A–C4` (`12fe9f0`) -> `M3.3C5` (`ee2e983`) -> `M4.1` (`bcea91e`) -> `M4.2` (`32497df`) -> `M5.1` (dalam penyelesaian)
 - **Kebijakan Remote Push:** **JANGAN MELAKUKAN `git push`** kecuali diperintahkan langsung oleh USER. Semua commit sengaja dipertahankan secara lokal untuk menjaga alur kerja tugas kuliah.
-- **Kebijakan Perubahan:** Jika perlu memperbarui halaman homepage, edit file sumber di `app/Views/home/index.php` terlebih dahulu, compile CSS jika ada utility baru (`npm run build:css`), lalu sinkronkan mirror statis `index.html` menggunakan `python scratch/sync_home_only.py`.
+- **Kebijakan Perubahan:** Jika memperbarui utility Tailwind di template/JS, compile ulang CSS via `npm.cmd run build:css`. File di `scratch/` diabaikan oleh `.gitignore`. Jangan pernah menimpa `pages/explore.html` atau menjalankan destructive DB command pada database `bitemap`.
 
 ---
 
-## 8. Rencana Langkah Pengerjaan Berikutnya (Next Steps)
+## 8. Panduan Pemeliharaan Pasca-M5.1
 
-Ketika proyek ini dibuka kembali oleh agent baru:
-1. **Verifikasi Lingkungan Pasca-Install Ulang:**
-   - Pastikan PHP terinstall dan berfungsi (`php -v`).
-   - Pastikan Node.js terinstall (`node -v`, `npm -v`).
-   - Jalankan `npm run build:css` dan jalankan `python scratch/test_mvc.py` untuk memastikan lingkungan baru siap.
-2. **Kesiapan Modul Week 8 (Database & Otentikasi):**
-   - Saat modul Week 8 dari dosen diberikan (biasanya seputar Database Relasional MySQL / PDO / User Auth):
-     - Rancang skema database SQL (`bitemap.sql`) untuk tabel restoran, menu, user, dan reservasi.
-     - Hubungkan `app/Models/` ke koneksi database PDO tanpa merusak arsitektur MVC yang sudah lulus audit.
-     - Ubah `pages/login.html` dan `pages/register.html` menjadi controller & view dinamis berbasis sesi PHP.
-3. **Pertahankan Kebersihan Codebase:**
-   - Tetap pertahankan nol dependensi berat pada frontend.
-   - Jaga kontras teks, palet warna, dan keterbacaan mobile.
+1. **Verifikasi Lingkungan:** Pastikan Apache + MariaDB XAMPP aktif, cek `C:\xampp\apache\bin\httpd.exe -t`, jalankan `php artisan test`, dan pastikan tidak ada regression pada `scratch/test_*.mjs` dan `scratch/test_mvc.py`.
+2. **Keamanan Data & Kredensial:** Jangan pernah menaruh password default atau kredensial admin/staff di seeder, frontend JS, atau repository Git.
+3. **Pertahankan Kebersihan Codebase & Visual Identity:** Tetap pertahankan nol dependensi framework JS di frontend, kontras palet Cream/Dark/Terracotta/Olive, dan kepatuhan responsivitas 360×800 tanpa global `overflow-x: hidden`.

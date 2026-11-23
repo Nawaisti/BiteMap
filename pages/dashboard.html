@@ -126,12 +126,24 @@
         </header>
 
         <div class="dashboard-reservation-feedback auth-status-banner" data-detail="dashboard-reservation-feedback" role="status" aria-live="polite" style="display: none;"></div>
+        <div class="dashboard-wallet-notice auth-status-banner text-xs bg-cream border border-dark/15 text-dark/80 rounded-xl px-4 py-3" data-detail="dashboard-wallet-notice" role="status" aria-live="polite" style="display: none;"></div>
         
         <div class="empty-state flex flex-col items-center justify-center text-center py-16 px-4 gap-4 bg-white rounded-2xl border border-dashed border-dark/15" data-detail="upcoming-empty">
           <h3 class="empty-state-title text-lg font-semibold text-dark">No upcoming reservations</h3>
           <p class="empty-state-desc text-sm sm:text-base text-dark/65 max-w-[400px]">Explore restaurants and reserve your next table.</p>
           <a href="explore.html" class="btn btn-primary inline-flex items-center justify-center gap-2 py-3 px-6 border-2 border-terracotta rounded-full text-sm font-semibold text-white bg-terracotta hover:bg-[#B25132] hover:border-[#B25132] focus-visible:bg-[#B25132] focus-visible:border-[#B25132] transition-colors duration-250 whitespace-nowrap cursor-pointer mt-4">Explore Restaurants</a>
         </div>
+      </section>
+
+      <!-- 3B. Past Reservations Awaiting Staff Action (rendered only when applicable) -->
+      <section class="dashboard-section flex flex-col gap-6" aria-labelledby="past-awaiting-heading" data-detail="past-awaiting-section" style="display: none;" aria-hidden="true">
+        <header class="dashboard-section-header border-b border-dark/10 pb-2">
+          <h2 id="past-awaiting-heading" class="text-lead text-xl font-bold text-dark">Past Reservations · Awaiting Staff Update</h2>
+          <p class="text-xs text-dark/65 mt-1">The scheduled time in Asia/Jakarta (WIB) has passed, while restaurant staff have not yet finalized the status.</p>
+        </header>
+
+        <ul class="past-awaiting-list flex flex-col gap-4 list-none p-0 m-0" aria-label="Past reservations awaiting staff update" data-detail="past-awaiting-list">
+        </ul>
       </section>
 
       <!-- 4. Reservation History -->
