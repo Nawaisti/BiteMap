@@ -5,6 +5,23 @@ return [
 
     /*
     |--------------------------------------------------------------------------
+    | Additive JWT Authentication Settings (Week 11 / Sprint 09)
+    |--------------------------------------------------------------------------
+    |
+    | Signing secret MUST be configured via JWT_SECRET (>= 32 bytes for HS256).
+    | No hardcoded production secret exists; missing/weak keys fail closed.
+    |
+    */
+    'jwt' => [
+        'secret' => env('JWT_SECRET'),
+        'algo' => env('JWT_ALGO', 'HS256'),
+        'ttl_seconds' => (int) env('JWT_TTL_SECONDS', 3600),
+        'issuer' => env('JWT_ISSUER', env('APP_URL', 'http://localhost/backend')),
+        'leeway_seconds' => (int) env('JWT_LEEWAY_SECONDS', 0),
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
     | Local / Testing Demo Account Passwords
     |--------------------------------------------------------------------------
     |

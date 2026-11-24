@@ -2,6 +2,7 @@
 
 use App\Http\Controllers\Api\AdminReservationController;
 use App\Http\Controllers\Api\AuthController;
+use App\Http\Controllers\Api\JwtAuthController;
 use App\Http\Controllers\Api\ReservationController;
 use App\Http\Controllers\Api\RestaurantController;
 use Illuminate\Http\Request;
@@ -92,4 +93,24 @@ Route::prefix('admin')->middleware(['api.stateful', 'auth:web', 'role:admin,staf
     Route::patch('reservations/{bookingCode}/status', [AdminReservationController::class, 'updateStatus'])
         ->middleware('throttle:admin-reservations-write')
         ->name('api.admin.reservations.status');
+});
+
+// Week 11 / Sprint 09 Additive Stateless JWT REST API Endpoints
+Route::prefix('jwt')->group(function (): void {
+    Route::post('login', [JwtAuthController::class, 'login'])
+        ->middleware('throttle:auth-login')
+        ->name('api.jwt.login');
+
+    Route::middleware('auth.jwt')->group(function (): void {
+        Route::get('me', [JwtAuthController::class, 'me'])
+            ->name('api.jwt.me');
+
+        Route::middleware(['role:admin,staff', 'throttle:admin-reservations-read'])->group(function (): void {
+            Route::get('admin/reservations', [AdminReservationController::class, 'index'])
+                ->name('api.jwt.admin.reservations.index');
+
+            Route::get('admin/reservations/{bookingCode}', [AdminReservationController::class, 'show'])
+                ->name('api.jwt.admin.reservations.show');
+        });
+    });
 });

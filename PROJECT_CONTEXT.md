@@ -107,10 +107,14 @@ Gaya visual BiteMap telah dikunci dengan arahan **Warm Editorial + Modern Discov
 5. **Manajemen Reservasi Staff/Admin & Siklus Hidup Lengkap (M4.2):**
    - `pages/admin.html` terhubung langsung ke `/backend/api/admin/reservations*` dengan `ReservationPolicy`, transaksi database `lockForUpdate()`, dan transisi state machine `pending -> confirmed / rejected / cancelled -> completed / no_show / cancelled`.
    - `pages/reservation-ticket.html` dan `pages/dashboard.html` menyinkronkan status terbaru dan menonaktifkan pembatalan tamu pada booking berstatus `confirmed` (`409 INVALID_STATUS_TRANSITION`).
-6. **Hardening & Kesiapan Demo Akademik (M5.1):**
+6. **Hardening & Kesiapan Demo Akademik (M5.1 — CLOSED):**
    - **`L-01`:** Notifikasi non-blokir pada `dashboard.html` untuk membedakan entri dompet token yang tidak lagi cocok di server dengan kegagalan jaringan/rate-limit sementara (tanpa menghapus entri otomatis atau membocorkan token).
    - **`L-02`:** Klasifikasi jadwal berbasis `Asia/Jakarta` (`isReservationSchedulePast`) menampilkan seksi `Past Reservations · Awaiting Staff Update` terpisah dari `Upcoming Reservation` dan `Reservation History` tanpa mengubah status DB secara sepihak.
    - **`L-03`:** Template konfigurasi Apache terdokumentasi di `docs/xampp-apache-bitemap.conf.example` + dukungan opsional `BITEMAP_FRONTEND_URL`.
+7. **Autentikasi JWT Aditif untuk REST API (Week 11 / Sprint 09 — `W11-JWT`):**
+   - Menggunakan library `firebase/php-jwt` (`HS256`) tanpa mengganti autentikasi sesi cookie + CSRF (`auth:web` / `api.stateful`).
+   - Endpoint baru di `routes/api.php`: `POST /backend/api/jwt/login` (`JwtAuthController::login`), `GET /backend/api/jwt/me` (`auth.jwt`), serta `GET /backend/api/jwt/admin/reservations` dan `GET /backend/api/jwt/admin/reservations/{bookingCode}` (`auth.jwt` + `role:admin,staff` + scoping DB `ReservationPolicy`).
+   - `AuthenticateJwt` memvalidasi token `Authorization: Bearer <token>` (`iss`, `sub`, `iat`, `nbf`, `exp`, signature `HS256` dengan `JWT_SECRET`), memuat ulang `User` dari MariaDB, dan menolak token kosong/malformed/invalid/expired dengan `HTTP 401`.
 
 ### C. Ruang Lingkup Opsional Belum Diimplementasikan (Di Luar Batas M5.1)
 - **M4.3 (Opsional):** Penautan histori reservasi/favorit ke `reservations.user_id` lintas perangkat untuk customer login.
@@ -186,13 +190,13 @@ BiteMap/
 │   ├── xampp-apache-bitemap.conf.example # Template konfigurasi XAMPP Apache VirtualHost & Alias
 │   └── analysis/BITEMAP_ACADEMIC_ALIGNMENT_AND_ROADMAP.md # Analisis roadmap Week 9–10
 │
-├── backend/                        # Backend Laravel 13 + MariaDB + PHPUnit (M2, M3.3C5, M4.1, M4.2)
-│   ├── app/                        # Controllers (Web & API), Enums, Policies, Requests, Models
+├── backend/                        # Backend Laravel 13 + MariaDB + PHPUnit (M2, M3.3C5, M4.1, M4.2, W11-JWT)
+│   ├── app/                        # Controllers (Web & API + JwtAuthController), Enums, Policies, Middleware (auth.jwt, role), Services (JwtTokenService), Models
 │   ├── database/                   # Migrations & Idempotent Seeders (RestaurantSeeder, UserSeeder)
 │   ├── public/.htaccess            # RewriteBase /backend/ untuk Apache Alias/VHost
 │   ├── resources/views/            # Blade Auth & Restaurant CRUD (/backend/restaurants)
-│   ├── routes/                     # web.php & api.php (api.stateful + role:admin,staff)
-│   └── tests/                      # 45 unit & feature tests (SQLite in-memory via phpunit.xml)
+│   ├── routes/                     # web.php & api.php (api.stateful + auth.jwt + role:admin,staff)
+│   └── tests/                      # Unit & feature tests including JwtAuthenticationTest (SQLite in-memory via phpunit.xml)
 │
 ├── includes/                       # Helper functions prosedural
 │   ├── functions.php               # Fungsi helper murni (e(), formatRupiah(), isOpenNow())

@@ -8,6 +8,7 @@ use App\Policies\ReservationPolicy;
 use App\Policies\RestaurantPolicy;
 use Illuminate\Cache\RateLimiting\Limit;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\ServiceProvider;
@@ -30,6 +31,10 @@ class AppServiceProvider extends ServiceProvider
     {
         Gate::policy(Restaurant::class, RestaurantPolicy::class);
         Gate::policy(Reservation::class, ReservationPolicy::class);
+
+        Auth::viaRequest('jwt', static function (Request $request) {
+            return $request->attributes->get('jwt_user');
+        });
 
         $rateLimitResponse = static fn () => response()->json([
             'status' => 'error',
