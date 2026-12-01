@@ -41,6 +41,7 @@ class Restaurant extends Model
         'maps_url',
         'instagram_url',
         'hero_image',
+        'image',
         'reservation_enabled',
         'hours',
         'gallery',
@@ -567,6 +568,51 @@ class Restaurant extends Model
         return ['day' => $dayName, 'is_open' => false, 'is_24h' => false, 'label' => 'Closed'];
     }
 
+    public function getImageUrlAttribute(): ?string
+    {
+        return $this->resolveImageUrl();
+    }
+
+    public function resolveImageUrl(): ?string
+    {
+        $rawImage = is_string($this->image) ? trim($this->image) : '';
+        if ($rawImage !== '') {
+            if (preg_match('#^(https?://|/)#i', $rawImage)) {
+                return $rawImage;
+            }
+
+            $normalizedPath = ltrim($rawImage, '/');
+            if (str_starts_with($normalizedPath, 'storage/')) {
+                return asset($normalizedPath);
+            }
+
+            return asset('storage/' . $normalizedPath);
+        }
+
+        $rawHero = is_string($this->hero_image) ? trim($this->hero_image) : '';
+        if ($rawHero === '') {
+            return null;
+        }
+
+        if (preg_match('#^https?://#i', $rawHero)) {
+            return $rawHero;
+        }
+
+        if (str_starts_with(ltrim($rawHero, '/'), 'storage/')) {
+            return asset(ltrim($rawHero, '/'));
+        }
+
+        $frontendHome = trim((string) config('bitemap.frontend_home_url', ''));
+        if ($frontendHome !== '') {
+            $cleanBase = preg_replace('/[?#].*$/', '', $frontendHome);
+            $cleanBase = preg_replace('#/index\.(?:php|html)$#i', '', (string) $cleanBase);
+
+            return rtrim((string) $cleanBase, '/') . '/' . ltrim($rawHero, '/');
+        }
+
+        return url('/../' . ltrim($rawHero, '/'));
+    }
+
     /**
      * Serializes the model with legacy BiteMap API compatibility and relational keys.
      *
@@ -574,6 +620,8 @@ class Restaurant extends Model
      */
     public function toLegacyApiArray(): array
     {
+        $imageUrl = $this->image_url;
+
         $data = [
             'id' => $this->slug,
             'db_id' => $this->id,
@@ -593,6 +641,9 @@ class Restaurant extends Model
             'website' => $this->website,
             'external_menu_url' => $this->external_menu_url,
             'hero_image' => $this->hero_image,
+            'image' => $this->image,
+            'image_url' => $imageUrl,
+            'cover_image' => $imageUrl,
             'hours' => $this->hours ?? [],
             'open_now' => $this->isOpenNow(),
             'reservation_enabled' => (bool) $this->reservation_enabled,

@@ -1176,6 +1176,9 @@ function normalizeCatalogRestaurant(raw) {
     if (Array.isArray(raw.external_links)) {
         normalized.external_links = raw.external_links.map(link => (link && typeof link === 'object' ? { ...link } : link));
     }
+    if (typeof raw.image === 'string' && raw.image.trim()) {
+        normalized.hero_image = raw.cover_image || raw.image_url || raw.image.trim();
+    }
 
     return normalized;
 }
@@ -1921,7 +1924,12 @@ function initMobileNavigation() {
  */
 function getAssetPath(relativePath) {
     if (!relativePath || typeof relativePath !== 'string') return '';
-    if (relativePath.startsWith('http://') || relativePath.startsWith('https://') || relativePath.startsWith('data:')) {
+    if (
+        relativePath.startsWith('http://') ||
+        relativePath.startsWith('https://') ||
+        relativePath.startsWith('data:') ||
+        (relativePath.startsWith('/') && !relativePath.startsWith('//'))
+    ) {
         return relativePath;
     }
     const path = window.location.pathname.replace(/\\/g, '/');

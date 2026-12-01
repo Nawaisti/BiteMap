@@ -74,11 +74,11 @@ class RestaurantController extends Controller
     {
         $this->authorize('create', Restaurant::class);
 
-        $restaurant = Restaurant::create($request->validatedPayload());
+        $restaurant = $this->createRestaurantFromRequest($request);
 
         return redirect()
             ->route('restaurants.index')
-            ->with('success', "Restaurant \"{$restaurant->name}\" created successfully.");
+            ->with('success', "Restoran \"{$restaurant->name}\" berhasil ditambahkan.");
     }
 
     public function show(Restaurant $restaurant): View
@@ -104,11 +104,11 @@ class RestaurantController extends Controller
     {
         $this->authorize('update', $restaurant);
 
-        $restaurant->update($request->validatedPayload());
+        $this->updateRestaurantFromRequest($request, $restaurant);
 
         return redirect()
             ->route('restaurants.index')
-            ->with('success', "Restaurant \"{$restaurant->name}\" updated successfully.");
+            ->with('success', "Restoran \"{$restaurant->name}\" berhasil diperbarui.");
     }
 
     public function destroy(Restaurant $restaurant): RedirectResponse
@@ -116,10 +116,10 @@ class RestaurantController extends Controller
         $this->authorize('delete', $restaurant);
 
         $name = $restaurant->name;
-        $restaurant->delete();
+        $this->deleteRestaurantWithImage($restaurant);
 
         return redirect()
             ->route('restaurants.index')
-            ->with('success', "Restaurant \"{$name}\" deleted successfully.");
+            ->with('success', "Restoran \"{$name}\" berhasil dihapus.");
     }
 }

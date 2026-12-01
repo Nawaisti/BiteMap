@@ -201,7 +201,7 @@
 
         @if ($errors->any())
             <div class="alert alert-error" role="alert">
-                <strong>Please fix the following validation errors:</strong>
+                <strong>Mohon perbaiki kesalahan validasi berikut:</strong>
                 <ul style="margin: 6px 0 0 18px; padding: 0;">
                     @foreach ($errors->all() as $error)
                         <li>{{ $error }}</li>

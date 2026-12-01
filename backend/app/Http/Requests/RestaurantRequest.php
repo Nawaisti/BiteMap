@@ -115,6 +115,7 @@ class RestaurantRequest extends FormRequest
             'maps_url' => ['nullable', 'url', 'max:255'],
             'instagram_url' => ['nullable', 'url', 'max:255'],
             'hero_image' => ['nullable', 'string', 'max:255'],
+            'image' => ['nullable', 'file', 'image', 'mimes:jpg,jpeg,png,webp', 'max:2048'],
             'reservation_enabled' => ['sometimes', 'boolean'],
             'hours' => ['nullable', 'array'],
             'hours.*' => ['nullable', 'string', 'max:80'],
@@ -124,12 +125,49 @@ class RestaurantRequest extends FormRequest
         ];
     }
 
+    /**
+     * @return array<string, string>
+     */
+    public function messages(): array
+    {
+        return [
+            'image.file' => 'Berkas gambar restoran tidak valid atau gagal diunggah.',
+            'image.image' => 'File yang diunggah harus berupa gambar yang valid.',
+            'image.mimes' => 'Format gambar harus JPG, JPEG, PNG, atau WEBP.',
+            'image.max' => 'Ukuran gambar maksimal 2 MB (2048 KB).',
+            'name.required' => 'Nama restoran wajib diisi.',
+            'name.string' => 'Nama restoran harus berupa teks.',
+            'name.max' => 'Nama restoran maksimal 160 karakter.',
+            'slug.required' => 'Slug restoran wajib diisi.',
+            'slug.regex' => 'Slug hanya boleh berisi huruf kecil, angka, dan tanda hubung (-).',
+            'slug.unique' => 'Slug restoran sudah digunakan.',
+            'category.required' => 'Kategori restoran wajib diisi.',
+            'category.max' => 'Kategori restoran maksimal 80 karakter.',
+            'location.required' => 'Alamat restoran wajib diisi.',
+            'location.max' => 'Alamat restoran maksimal 255 karakter.',
+            'latitude.required' => 'Koordinat lintang (latitude) wajib diisi.',
+            'latitude.numeric' => 'Latitude harus berupa angka.',
+            'latitude.between' => 'Latitude harus bernilai antara -90 sampai 90.',
+            'longitude.required' => 'Koordinat bujur (longitude) wajib diisi.',
+            'longitude.numeric' => 'Longitude harus berupa angka.',
+            'longitude.between' => 'Longitude harus bernilai antara -180 sampai 180.',
+            'rating.numeric' => 'Rating harus berupa angka.',
+            'rating.between' => 'Rating harus bernilai antara 0 sampai 5.',
+            'distance.numeric' => 'Jarak harus berupa angka.',
+            'distance.between' => 'Jarak harus bernilai antara 0 sampai 500 km.',
+            'website.url' => 'URL website harus diawali http:// atau https://.',
+            'external_menu_url.url' => 'URL menu eksternal harus diawali http:// atau https://.',
+            'maps_url.url' => 'URL Google Maps harus diawali http:// atau https://.',
+            'instagram_url.url' => 'URL Instagram harus diawali http:// atau https://.',
+        ];
+    }
+
     public function after(): array
     {
         return [
             function (Validator $validator): void {
                 foreach (array_keys($this->invalidJsonFields) as $field) {
-                    $validator->errors()->add($field, "The {$field} field must contain valid JSON.");
+                    $validator->errors()->add($field, "Kolom {$field} harus berisi format JSON yang valid.");
                 }
             },
         ];
@@ -141,6 +179,7 @@ class RestaurantRequest extends FormRequest
     public function validatedPayload(): array
     {
         $validated = $this->validated();
+        unset($validated['image']);
 
         foreach (['hours', 'gallery', 'menu', 'external_links'] as $jsonField) {
             if (array_key_exists($jsonField, $validated) && $validated[$jsonField] === null) {

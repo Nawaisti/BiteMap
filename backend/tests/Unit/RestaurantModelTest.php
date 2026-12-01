@@ -15,6 +15,7 @@ class RestaurantModelTest extends TestCase
 
         $this->assertContains('slug', $model->getFillable());
         $this->assertContains('atlas_stop_order', $model->getFillable());
+        $this->assertContains('image', $model->getFillable());
         $this->assertContains('reservation_enabled', $model->getFillable());
         $this->assertContains('hours', $model->getFillable());
         $this->assertContains('menu', $model->getFillable());
@@ -54,5 +55,30 @@ class RestaurantModelTest extends TestCase
 
         $this->assertTrue($bk->is24Hours('Monday'));
         $this->assertTrue($bk->isOpenNow(new DateTime('2026-11-16 03:15:00', new DateTimeZone('Asia/Jakarta'))));
+    }
+
+    public function test_image_url_accessor_handles_storage_absolute_and_fallback_paths(): void
+    {
+        $uploaded = new Restaurant([
+            'slug' => 'uploaded-spot',
+            'image' => 'restaurants/sample-cover.jpg',
+            'hero_image' => 'assets/restaurants/okiru-ramen/source/legacy.png',
+        ]);
+        $this->assertSame(asset('storage/restaurants/sample-cover.jpg'), $uploaded->image_url);
+
+        $absolute = new Restaurant([
+            'slug' => 'cdn-spot',
+            'image' => 'https://cdn.example.com/restaurants/photo.webp',
+        ]);
+        $this->assertSame('https://cdn.example.com/restaurants/photo.webp', $absolute->image_url);
+
+        $fallbackLegacy = new Restaurant([
+            'slug' => 'okiru-ramen',
+            'hero_image' => 'assets/restaurants/okiru-ramen/source/Screenshot.png',
+        ]);
+        $this->assertStringContainsString('assets/restaurants/okiru-ramen/source/Screenshot.png', (string) $fallbackLegacy->image_url);
+
+        $empty = new Restaurant(['slug' => 'no-image']);
+        $this->assertNull($empty->image_url);
     }
 }

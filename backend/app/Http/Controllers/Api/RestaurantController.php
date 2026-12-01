@@ -74,7 +74,7 @@ class RestaurantController extends Controller
     {
         $this->authorize('create', Restaurant::class);
 
-        $restaurant = Restaurant::create($request->validatedPayload());
+        $restaurant = $this->createRestaurantFromRequest($request);
 
         return response()->json([
             'status' => 'success',
@@ -89,7 +89,7 @@ class RestaurantController extends Controller
     {
         $this->authorize('update', $restaurant);
 
-        $restaurant->update($request->validatedPayload());
+        $this->updateRestaurantFromRequest($request, $restaurant);
 
         return response()->json([
             'status' => 'success',
@@ -106,7 +106,7 @@ class RestaurantController extends Controller
 
         $deletedId = $restaurant->id;
         $deletedSlug = $restaurant->slug;
-        $restaurant->delete();
+        $this->deleteRestaurantWithImage($restaurant);
 
         return response()->json([
             'status' => 'success',
