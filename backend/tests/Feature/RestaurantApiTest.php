@@ -6,6 +6,9 @@ use App\Models\Restaurant;
 use App\Models\User;
 use Database\Seeders\RestaurantSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Storage;
 use Tests\TestCase;
 
 class RestaurantApiTest extends TestCase
@@ -218,5 +221,245 @@ class RestaurantApiTest extends TestCase
             ->assertJsonPath('deleted_slug', 'warung-subuh-klojen');
 
         $this->assertDatabaseMissing('restaurants', ['slug' => 'warung-subuh-klojen']);
+    }
+
+    public function test_cors_preflight_and_actual_headers_respect_configured_origins(): void
+    {
+        $this->seed(RestaurantSeeder::class);
+
+        $preflight = $this->withHeaders([
+            'Origin' => 'http://localhost:3000',
+            'Access-Control-Request-Method' => 'POST',
+            'Access-Control-Request-Headers' => 'Authorization, Content-Type',
+        ])->options('/api/restaurants');
+
+        $this->assertTrue(in_array($preflight->getStatusCode(), [200, 204], true));
+        $preflight->assertHeader('Access-Control-Allow-Origin', 'http://localhost:3000');
+        $preflight->assertHeader('Access-Control-Allow-Credentials', 'true');
+
+        $actual = $this->withHeaders([
+            'Origin' => 'http://localhost:5173',
+        ])->getJson('/api/restaurants');
+
+        $actual->assertStatus(200)
+            ->assertHeader('Access-Control-Allow-Origin', 'http://localhost:5173')
+            ->assertHeader('Access-Control-Allow-Credentials', 'true');
+
+        $exposed = strtolower((string) $actual->headers->get('Access-Control-Expose-Headers', ''));
+        $this->assertStringContainsString('authorization', $exposed);
+
+        $untrustedPreflight = $this->withHeaders([
+            'Origin' => 'https://untrusted.example',
+            'Access-Control-Request-Method' => 'POST',
+            'Access-Control-Request-Headers' => 'Authorization, Content-Type',
+        ])->options('/api/restaurants');
+
+        $untrustedPreflight->assertHeaderMissing('Access-Control-Allow-Origin');
+
+        $this->withHeaders([
+            'Origin' => 'https://untrusted.example',
+        ])->getJson('/api/restaurants')
+            ->assertStatus(200)
+            ->assertHeaderMissing('Access-Control-Allow-Origin');
+    }
+
+    public function test_jwt_bearer_authentication_supports_full_crud_and_formdata_image_upload_without_csrf(): void
+    {
+        Storage::fake('public');
+        $this->seed(RestaurantSeeder::class);
+
+        $okiru = Restaurant::findByIdentifier('okiru-ramen');
+        $this->assertNotNull($okiru);
+
+        $admin = User::factory()->admin()->create([
+            'email' => 'api-admin@bitemap.test',
+            'password' => Hash::make('SecretPass123!'),
+        ]);
+        $staff = User::factory()->staff($okiru)->create([
+            'email' => 'api-staff@bitemap.test',
+            'password' => Hash::make('SecretPass123!'),
+        ]);
+        $customer = User::factory()->customer()->create([
+            'email' => 'api-customer@bitemap.test',
+            'password' => Hash::make('SecretPass123!'),
+        ]);
+
+        // Acquire stateless JWT tokens for each role
+        $adminToken = (string) $this->postJson('/api/jwt/login', [
+            'email' => $admin->email,
+            'password' => 'SecretPass123!',
+        ])->assertStatus(200)->json('access_token');
+
+        $staffToken = (string) $this->postJson('/api/jwt/login', [
+            'email' => $staff->email,
+            'password' => 'SecretPass123!',
+        ])->assertStatus(200)->json('access_token');
+
+        $customerToken = (string) $this->postJson('/api/jwt/login', [
+            'email' => $customer->email,
+            'password' => 'SecretPass123!',
+        ])->assertStatus(200)->json('access_token');
+
+        // Unauthenticated mutation without Bearer or cookie is rejected cleanly
+        $this->post('/api/restaurants', ['name' => 'No Auth'], ['Accept' => 'application/json'])
+            ->assertStatus(401)
+            ->assertJsonPath('code', 'UNAUTHENTICATED');
+
+        // Customer JWT lacks policy permission for restaurant mutations -> 403
+        $this->post('/api/restaurants', [
+            'name' => 'Customer Unauthorized Spot',
+            'category' => 'Cafe & Coffee',
+            'location' => 'Jl. Bandung No. 1, Malang',
+            'latitude' => -7.961,
+            'longitude' => 112.622,
+        ], [
+            'Authorization' => 'Bearer ' . $customerToken,
+            'Accept' => 'application/json',
+        ])->assertStatus(403);
+
+        // Staff JWT cannot create, delete, or edit another restaurant, but CAN patch own assigned restaurant
+        $this->post('/api/restaurants', [
+            'name' => 'Staff Unauthorized Create',
+            'category' => 'Cafe & Coffee',
+            'location' => 'Jl. Bandung No. 2, Malang',
+            'latitude' => -7.961,
+            'longitude' => 112.622,
+        ], [
+            'Authorization' => 'Bearer ' . $staffToken,
+            'Accept' => 'application/json',
+        ])->assertStatus(403);
+
+        $this->patchJson('/api/restaurants/dialogi-signature-malang', [
+            'cuisine' => 'Unauthorized Cross Edit',
+        ], [
+            'Authorization' => 'Bearer ' . $staffToken,
+        ])->assertStatus(403);
+
+        $this->patchJson('/api/restaurants/okiru-ramen', [
+            'cuisine' => 'Authentic Halal Ramen',
+        ], [
+            'Authorization' => 'Bearer ' . $staffToken,
+        ])->assertStatus(200)
+            ->assertJsonPath('data.cuisine', 'Authentic Halal Ramen');
+
+        $this->deleteJson('/api/restaurants/okiru-ramen', [], [
+            'Authorization' => 'Bearer ' . $staffToken,
+        ])->assertStatus(403);
+
+        // Admin JWT Bearer POST multipart FormData upload (stateless, no session cookie or CSRF token)
+        $firstImage = $this->makeFakeImage('kopi-cors-awal.jpg', 240);
+        $createResponse = $this->post('/api/restaurants', [
+            'name' => 'Kopi Nusantara API',
+            'slug' => 'kopi-nusantara-api',
+            'category' => 'Cafe & Coffee',
+            'cuisine' => 'Single Origin Manual Brew',
+            'rating' => 4.8,
+            'distance' => 1.4,
+            'description' => 'Kafe spesialti pengujian integrasi REST API dan CORS.',
+            'location' => 'Jl. Bandung No. 99, Klojen, Kota Malang',
+            'latitude' => -7.9618,
+            'longitude' => 112.6238,
+            'reservation_enabled' => 'true',
+            'image' => $firstImage,
+        ], [
+            'Authorization' => 'Bearer ' . $adminToken,
+            'Accept' => 'application/json',
+        ]);
+
+        $createResponse->assertStatus(201)
+            ->assertJsonPath('status', 'success')
+            ->assertJsonPath('data.slug', 'kopi-nusantara-api')
+            ->assertJsonPath('data.reservation_enabled', true);
+
+        $firstPath = (string) $createResponse->json('data.image');
+        $this->assertStringStartsWith('restaurants/', $firstPath);
+        Storage::disk('public')->assertExists($firstPath);
+
+        // GET verifies persisted record appears in public catalog response
+        $listResponse = $this->getJson('/api/restaurants?q=Nusantara');
+        $listResponse->assertStatus(200)
+            ->assertJsonPath('count', 1)
+            ->assertJsonPath('data.0.slug', 'kopi-nusantara-api')
+            ->assertJsonPath('data.0.image', $firstPath);
+
+        // Admin JWT Bearer POST + _method=PUT replacement FormData image upload
+        $secondImage = $this->makeFakeImage('kopi-cors-baru.png', 180);
+        $updateResponse = $this->post('/api/restaurants/kopi-nusantara-api', [
+            '_method' => 'PUT',
+            'name' => 'Kopi Nusantara API Reborn',
+            'slug' => 'kopi-nusantara-api',
+            'category' => 'Cafe & Coffee',
+            'cuisine' => 'Roastery & Artisan Pastry',
+            'rating' => 4.9,
+            'distance' => 1.2,
+            'location' => 'Jl. Besar Ijen No. 77, Klojen, Kota Malang',
+            'latitude' => -7.9712,
+            'longitude' => 112.6248,
+            'reservation_enabled' => 'false',
+            'image' => $secondImage,
+        ], [
+            'Authorization' => 'Bearer ' . $adminToken,
+            'Accept' => 'application/json',
+        ]);
+
+        $updateResponse->assertStatus(200)
+            ->assertJsonPath('data.name', 'Kopi Nusantara API Reborn')
+            ->assertJsonPath('data.reservation_enabled', false);
+
+        $secondPath = (string) $updateResponse->json('data.image');
+        $this->assertNotSame($firstPath, $secondPath);
+        $this->assertStringStartsWith('restaurants/', $secondPath);
+        Storage::disk('public')->assertExists($secondPath);
+        Storage::disk('public')->assertMissing($firstPath);
+
+        // Admin JWT Bearer DELETE removes record and cleans up uploaded image
+        $this->deleteJson('/api/restaurants/kopi-nusantara-api', [], [
+            'Authorization' => 'Bearer ' . $adminToken,
+        ])->assertStatus(200)
+            ->assertJsonPath('deleted_slug', 'kopi-nusantara-api');
+
+        $this->assertDatabaseMissing('restaurants', ['slug' => 'kopi-nusantara-api']);
+        Storage::disk('public')->assertMissing($secondPath);
+
+        // Security guard: malformed/invalid Bearer token NEVER falls back to active web session cookie (CSRF protection)
+        $this->actingAs($admin);
+        $this->postJson('/api/restaurants', [
+            'name' => 'CSRF Bypass Attempt',
+            'category' => 'Cafe & Coffee',
+            'location' => 'Jl. Bandung No. 1, Malang',
+            'latitude' => -7.961,
+            'longitude' => 112.622,
+        ], [
+            'Authorization' => 'Bearer invalid.malformed.jwt',
+        ])->assertStatus(401)
+            ->assertJsonPath('code', 'INVALID_TOKEN');
+    }
+
+    private function makeFakeImage(string $filename, int $kilobytes): UploadedFile
+    {
+        if (function_exists('imagecreatetruecolor')) {
+            return UploadedFile::fake()->image($filename, 640, 480)->size($kilobytes);
+        }
+
+        $ext = strtolower((string) pathinfo($filename, PATHINFO_EXTENSION));
+        if (in_array($ext, ['jpg', 'jpeg'], true)) {
+            $jpegBinary = (string) base64_decode(
+                '/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wgALCAABAAEBAREA/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPxA='
+            );
+
+            return UploadedFile::fake()
+                ->createWithContent($filename, $jpegBinary)
+                ->size($kilobytes)
+                ->mimeType('image/jpeg');
+        }
+
+        $pngBinary = (string) base64_decode(
+            'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
+        );
+
+        return UploadedFile::fake()
+            ->createWithContent($filename, $pngBinary)
+            ->size($kilobytes)
+            ->mimeType('image/png');
     }
 }

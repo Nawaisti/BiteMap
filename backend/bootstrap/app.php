@@ -1,5 +1,6 @@
 <?php
 
+use App\Http\Middleware\AuthenticateApiDual;
 use App\Http\Middleware\AuthenticateJwt;
 use App\Http\Middleware\EnsureUserHasRole;
 use Illuminate\Auth\Access\AuthorizationException;
@@ -37,6 +38,7 @@ return Application::configure(basePath: dirname(__DIR__))
         ]);
 
         $middleware->alias([
+            'auth.api' => AuthenticateApiDual::class,
             'auth.jwt' => AuthenticateJwt::class,
             'role' => EnsureUserHasRole::class,
         ]);
@@ -44,6 +46,11 @@ return Application::configure(basePath: dirname(__DIR__))
         $middleware->prependToPriorityList(
             ThrottleRequests::class,
             AuthenticateJwt::class,
+        );
+
+        $middleware->prependToPriorityList(
+            ThrottleRequests::class,
+            AuthenticateApiDual::class,
         );
 
         $middleware->redirectGuestsTo(static function (Request $request): ?string {

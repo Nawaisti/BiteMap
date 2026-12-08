@@ -41,8 +41,8 @@ Route::get('restaurants/{restaurant}', [RestaurantController::class, 'show'])
         )
     );
 
-// Protected restaurant administrative mutations (session + CSRF + auth + policy)
-Route::middleware(['api.stateful', 'auth:web'])->group(function (): void {
+// Protected restaurant administrative mutations (session+CSRF OR stateless JWT Bearer + policy)
+Route::middleware(['api.stateful', 'auth.api'])->group(function (): void {
     Route::post('restaurants', [RestaurantController::class, 'store'])
         ->name('api.restaurants.store');
 

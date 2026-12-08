@@ -2,11 +2,13 @@
 
 namespace App\Providers;
 
+use App\Http\Middleware\ValidateApiOrSessionCsrfToken;
 use App\Models\Reservation;
 use App\Models\Restaurant;
 use App\Policies\ReservationPolicy;
 use App\Policies\RestaurantPolicy;
 use Illuminate\Cache\RateLimiting\Limit;
+use Illuminate\Foundation\Http\Middleware\ValidateCsrfToken;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Gate;
@@ -21,7 +23,7 @@ class AppServiceProvider extends ServiceProvider
      */
     public function register(): void
     {
-        //
+        $this->app->bind(ValidateCsrfToken::class, ValidateApiOrSessionCsrfToken::class);
     }
 
     /**

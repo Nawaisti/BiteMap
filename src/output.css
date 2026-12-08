@@ -873,6 +873,12 @@
   .w-11 {
     width: calc(var(--spacing) * 11);
   }
+  .w-14 {
+    width: calc(var(--spacing) * 14);
+  }
+  .w-16 {
+    width: calc(var(--spacing) * 16);
+  }
   .w-44 {
     width: calc(var(--spacing) * 44);
   }
@@ -1057,6 +1063,9 @@
   .justify-items-center {
     justify-items: center;
   }
+  .gap-0\.5 {
+    gap: calc(var(--spacing) * 0.5);
+  }
   .gap-1 {
     gap: var(--spacing);
   }
@@ -1122,6 +1131,9 @@
     @supports (color: color-mix(in lab, red, red)) {
       border-color: color-mix(in oklab, var(--color-dark) 6%, transparent);
     }
+  }
+  .self-end {
+    align-self: flex-end;
   }
   .self-start {
     align-self: flex-start;
@@ -1297,8 +1309,17 @@
   .border-gray-400 {
     border-color: var(--color-gray-400);
   }
+  .border-green {
+    border-color: var(--color-green);
+  }
   .border-terracotta {
     border-color: var(--color-terracotta);
+  }
+  .border-terracotta\/30 {
+    border-color: color-mix(in srgb, #C85C3A 30%, transparent);
+    @supports (color: color-mix(in lab, red, red)) {
+      border-color: color-mix(in oklab, var(--color-terracotta) 30%, transparent);
+    }
   }
   .border-terracotta\/40 {
     border-color: color-mix(in srgb, #C85C3A 40%, transparent);
@@ -1355,6 +1376,12 @@
     background-color: color-mix(in srgb, #F7F3EA 40%, transparent);
     @supports (color: color-mix(in lab, red, red)) {
       background-color: color-mix(in oklab, var(--color-cream) 40%, transparent);
+    }
+  }
+  .bg-cream\/60 {
+    background-color: color-mix(in srgb, #F7F3EA 60%, transparent);
+    @supports (color: color-mix(in lab, red, red)) {
+      background-color: color-mix(in oklab, var(--color-cream) 60%, transparent);
     }
   }
   .bg-cream\/80 {
@@ -1611,6 +1638,9 @@
   }
   .pb-12 {
     padding-bottom: calc(var(--spacing) * 12);
+  }
+  .pl-4 {
+    padding-left: calc(var(--spacing) * 4);
   }
   .text-center {
     text-align: center;
@@ -2466,6 +2496,9 @@
     .sm\:self-auto {
       align-self: auto;
     }
+    .sm\:self-center {
+      align-self: center;
+    }
     .sm\:rounded-full {
       border-radius: calc(infinity * 1px);
     }
@@ -2772,8 +2805,14 @@
     }
   }
   @media (width >= 80rem) {
+    .xl\:grid-cols-2 {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
     .xl\:grid-cols-\[1\.25fr_1fr\] {
       grid-template-columns: 1.25fr 1fr;
+    }
+    .xl\:grid-cols-\[minmax\(320px\,460px\)_1fr\] {
+      grid-template-columns: minmax(320px,460px) 1fr;
     }
     .xl\:px-8 {
       padding-inline: calc(var(--spacing) * 8);
