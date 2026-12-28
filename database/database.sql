@@ -2,6 +2,7 @@
 -- Memakai sintaks ANSI/SQL standar (tanpa stored procedure, trigger, atau escape non-standar).
 
 SET NAMES utf8mb4;
+SET SESSION sql_mode = CONCAT_WS(',', NULLIF(@@SESSION.sql_mode, ''), 'NO_BACKSLASH_ESCAPES');
 
 CREATE TABLE IF NOT EXISTS `restaurants` (
   `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
