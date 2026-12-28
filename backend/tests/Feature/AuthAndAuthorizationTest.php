@@ -4,8 +4,10 @@ namespace Tests\Feature;
 
 use App\Enums\UserRole;
 use App\Http\Middleware\EnsureUserHasRole;
+use App\Models\Reservation;
 use App\Models\Restaurant;
 use App\Models\User;
+use Database\Seeders\DatabaseSeeder;
 use Database\Seeders\RestaurantSeeder;
 use Database\Seeders\UserSeeder;
 use Illuminate\Cookie\Middleware\EncryptCookies;
@@ -494,5 +496,41 @@ class AuthAndAuthorizationTest extends TestCase
             ])
             ->assertStatus(401)
             ->assertJsonPath('code', 'INVALID_CREDENTIALS');
+    }
+
+    public function test_database_seeder_populates_demo_accounts_and_sample_reservations_without_env_vars(): void
+    {
+        config([
+            'bitemap.demo_accounts.admin_password' => null,
+            'bitemap.demo_accounts.staff_password' => null,
+            'bitemap.demo_accounts.customer_password' => null,
+        ]);
+
+        $this->seed(DatabaseSeeder::class);
+        // Re-running DatabaseSeeder must stay idempotent
+        $this->seed(DatabaseSeeder::class);
+
+        $this->assertSame(3, Restaurant::query()->count());
+        $this->assertSame(3, User::query()->count());
+        $this->assertGreaterThanOrEqual(8, Reservation::query()->count());
+
+        $admin = User::query()->where('email', 'admin@bitemap.test')->firstOrFail();
+        $staff = User::query()->where('email', 'staff@bitemap.test')->firstOrFail();
+        $customer = User::query()->where('email', 'user@bitemap.test')->firstOrFail();
+
+        $this->assertSame(UserRole::Admin, $admin->role);
+        $this->assertSame(UserRole::Staff, $staff->role);
+        $this->assertSame('okiru-ramen', $staff->restaurant?->slug);
+        $this->assertSame(UserRole::Customer, $customer->role);
+
+        $this->assertTrue(Hash::check('password123', $admin->password));
+        $this->assertTrue(Hash::check('password123', $staff->password));
+        $this->assertTrue(Hash::check('password123', $customer->password));
+
+        // Verify standalone Laravel bundled asset fallback route & traversal protection
+        $this->get('/assets/restaurants/okiru-ramen/source/Screenshot%202026-10-12%20234732.png')
+            ->assertStatus(200);
+        $this->get('/assets/../.env')
+            ->assertStatus(404);
     }
 }

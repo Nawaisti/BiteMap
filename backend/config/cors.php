@@ -1,12 +1,20 @@
 <?php
 
-$defaultOrigins = [
-    'http://bitemap.test',
+$appUrl = rtrim((string) env('APP_URL', ''), '/');
+$appOrigin = '';
+if ($appUrl !== '') {
+    $parts = parse_url($appUrl);
+    if (is_array($parts) && ! empty($parts['scheme']) && ! empty($parts['host'])) {
+        $appOrigin = $parts['scheme'] . '://' . $parts['host'] . (! empty($parts['port']) ? ':' . $parts['port'] : '');
+    }
+}
+
+$defaultOrigins = array_values(array_unique(array_filter([
+    $appOrigin,
     'http://localhost',
     'http://localhost:3000',
     'http://localhost:5173',
-    'http://127.0.0.1:5500',
-];
+])));
 
 $rawOrigins = env('CORS_ALLOWED_ORIGINS');
 $allowedOrigins = is_string($rawOrigins) && trim($rawOrigins) !== ''

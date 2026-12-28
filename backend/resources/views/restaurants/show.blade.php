@@ -38,8 +38,12 @@
 <section class="card" style="margin-bottom: 18px;">
     <h2 style="margin-top: 0; font-size: 1.05rem;">Foto Utama Restoran</h2>
     @if ($restaurant->image)
+        @php
+            $fallbackHeroUrl = $restaurant->hero_image ? url('/../' . ltrim((string) $restaurant->hero_image, '/')) : '';
+        @endphp
         <img src="{{ asset('storage/' . $restaurant->image) }}"
              alt="{{ $restaurant->name }}"
+             @if ($fallbackHeroUrl !== '') data-fallback="{{ $fallbackHeroUrl }}" onerror="if(this.dataset.fallback){this.src=this.dataset.fallback;this.removeAttribute('data-fallback');}" @endif
              style="width: 100%; max-width: 480px; max-height: 300px; object-fit: cover; border-radius: 12px; border: 1px solid var(--border); display: block; margin-bottom: 10px;">
         <p class="hint" style="margin: 0;">Berkas tersimpan: <code>{{ $restaurant->image }}</code></p>
     @elseif ($restaurant->image_url)

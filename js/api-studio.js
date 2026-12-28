@@ -86,20 +86,48 @@
 
         var loc = global.location || {};
         var port = String(loc.port || '');
-        if (port === '3000' || port === '5173' || port === '5500') {
-            return 'http://localhost/backend/api';
+        var hostname = loc.hostname || '';
+        var protocol = loc.protocol || '';
+        if ((!hostname || !protocol) && loc.origin && loc.origin !== 'null') {
+            try {
+                var parsedOrigin = new URL(loc.origin);
+                hostname = hostname || parsedOrigin.hostname;
+                protocol = protocol || parsedOrigin.protocol;
+            } catch (_err) {
+                // ignore malformed origin
+            }
+        }
+        if ((port === '3000' || port === '5173' || port === '5500') && hostname) {
+            return (protocol || 'http:') + '//' + hostname + '/backend/api';
         }
 
         return '/backend/api';
     }
 
+    function resolvePageOrigin() {
+        var loc = global.location || {};
+        if (loc.origin && loc.origin !== 'null') {
+            return String(loc.origin);
+        }
+        if (loc.protocol && loc.host) {
+            return String(loc.protocol) + '//' + String(loc.host);
+        }
+        return '';
+    }
+
     function resolveApiOriginUrl(apiBase) {
-        var originFallback = (global.location && global.location.origin) ? global.location.origin : 'http://localhost';
+        var originFallback = resolvePageOrigin();
+        var raw = String(apiBase || '/backend/api');
         try {
-            var resolved = new URL(apiBase || '/backend/api', originFallback);
-            return resolved;
+            if (/^https?:\/\//i.test(raw)) {
+                return new URL(raw);
+            }
+            if (originFallback) {
+                return new URL(raw, originFallback);
+            }
+            return { origin: '' };
         } catch (_err) {
-            return new URL('/backend/api', originFallback);
+            return { origin: originFallback || '' };
         }
     }
 
@@ -186,7 +214,7 @@
             var base = normalizeApiBase(state.apiBase) || '/backend/api';
             var fullUrl = base + (path.startsWith('/') ? path : '/' + path);
             var targetUrl = resolveApiOriginUrl(fullUrl);
-            var pageOrigin = (global.location && global.location.origin) ? global.location.origin : 'http://localhost';
+            var pageOrigin = resolvePageOrigin();
             var isCrossOrigin = targetUrl.origin !== pageOrigin;
 
             var headers = {
@@ -458,7 +486,7 @@
         }
 
         function renderDiagnostics(diag) {
-            var pageOrigin = (global.location && global.location.origin) ? global.location.origin : 'http://localhost';
+            var pageOrigin = resolvePageOrigin();
             var targetUrl = resolveApiOriginUrl(state.apiBase);
             var isCrossOrigin = targetUrl.origin !== pageOrigin;
 
@@ -681,6 +709,15 @@
                 img.src = imgUrl;
                 img.alt = 'Foto ' + String(restaurant.name || slug);
                 img.className = 'w-16 h-16 rounded-xl object-cover border border-dark/10 shrink-0 bg-white';
+                if (restaurant.image && restaurant.hero_image) {
+                    var fallbackHero = resolveSafeImageUrl({ hero_image: restaurant.hero_image }, state.apiBase);
+                    if (fallbackHero && fallbackHero !== imgUrl) {
+                        img.onerror = function () {
+                            img.onerror = null;
+                            img.src = fallbackHero;
+                        };
+                    }
+                }
                 left.appendChild(img);
             } else {
                 var placeholder = doc.createElement('div');
@@ -1100,6 +1137,9 @@
             Array.prototype.forEach.call(els.presetButtons, function (btn) {
                 btn.addEventListener('click', function () {
                     var preset = btn.getAttribute('data-api-preset') || '';
+                    if (preset === 'current-origin') {
+                        preset = resolvePageOrigin().replace(/\/+$/, '') + '/backend/api';
+                    }
                     return applyBaseUrl(preset);
                 });
             });

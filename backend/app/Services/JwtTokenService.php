@@ -152,7 +152,15 @@ class JwtTokenService
         }
 
         $appUrl = config('app.url');
+        if (is_string($appUrl) && trim($appUrl) !== '') {
+            return trim($appUrl);
+        }
 
-        return is_string($appUrl) && trim($appUrl) !== '' ? trim($appUrl) : 'http://localhost';
+        $schemeHost = request()?->getSchemeAndHttpHost();
+        if (is_string($schemeHost) && trim($schemeHost) !== '') {
+            return trim($schemeHost);
+        }
+
+        return (string) config('app.name', 'BiteMap');
     }
 }

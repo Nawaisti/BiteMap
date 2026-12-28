@@ -1,4 +1,19 @@
 node_modules/
+vendor/
 .env
+.env.*
+!.env.example
+dist/
+build/
+*.log
+.DS_Store
+Thumbs.db
 js/config.local.js
 scratch/
+backend/storage/app/public/restaurants/*
+!backend/storage/app/public/restaurants/.gitignore
+
+# Local scripts & academic references
+SKRIP-BACKEND.md
+SKRIP-FRONTEND.md
+docs/academic-reference/

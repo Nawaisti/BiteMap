@@ -62,8 +62,12 @@
                         <tr>
                             <td>
                                 @if ($restaurant->image)
+                                    @php
+                                        $fallbackHeroUrl = $restaurant->hero_image ? url('/../' . ltrim((string) $restaurant->hero_image, '/')) : '';
+                                    @endphp
                                     <img src="{{ asset('storage/' . $restaurant->image) }}"
                                          alt="{{ $restaurant->name }}"
+                                         @if ($fallbackHeroUrl !== '') data-fallback="{{ $fallbackHeroUrl }}" onerror="if(this.dataset.fallback){this.src=this.dataset.fallback;this.removeAttribute('data-fallback');}" @endif
                                          style="width: 72px; height: 52px; object-fit: cover; border-radius: 8px; border: 1px solid var(--border); display: block;">
                                 @elseif ($restaurant->image_url)
                                     <img src="{{ $restaurant->image_url }}"

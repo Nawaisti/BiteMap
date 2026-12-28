@@ -22,3 +22,25 @@ Route::post('logout', [WebAuthController::class, 'logout'])
 Route::middleware('auth:web')->group(function (): void {
     Route::resource('restaurants', RestaurantController::class);
 });
+
+Route::get('assets/{path}', function (string $path) {
+    if (str_contains($path, '..') || str_contains($path, "\0")) {
+        abort(404);
+    }
+
+    $assetsRoot = realpath(base_path('../assets'));
+    $targetFile = $assetsRoot !== false
+        ? realpath($assetsRoot . DIRECTORY_SEPARATOR . str_replace('/', DIRECTORY_SEPARATOR, $path))
+        : false;
+
+    if (
+        $assetsRoot === false
+        || $targetFile === false
+        || ! str_starts_with($targetFile, $assetsRoot . DIRECTORY_SEPARATOR)
+        || ! is_file($targetFile)
+    ) {
+        abort(404);
+    }
+
+    return response()->file($targetFile);
+})->where('path', '.*')->name('bitemap.assets');

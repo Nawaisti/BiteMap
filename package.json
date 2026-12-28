@@ -4,6 +4,7 @@
   "description": "BiteMap — Restaurant Discovery & Reservation Platform",
   "private": true,
   "scripts": {
+    "build": "node ./node_modules/@tailwindcss/cli/dist/index.mjs -i src/input.css -o src/output.css",
     "build:css": "node ./node_modules/@tailwindcss/cli/dist/index.mjs -i src/input.css -o src/output.css",
     "watch:css": "node ./node_modules/@tailwindcss/cli/dist/index.mjs -i src/input.css -o src/output.css --watch"
   },
